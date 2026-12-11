@@ -1,6 +1,154 @@
-cmake_minimum_required(VERSION 4.4)
-project(AudioRoll)
+cmake_minimum_required(VERSION 3.21)
+project(AudioRoll VERSION 0.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
 
-add_executable(AudioRoll main.cpp)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Quick QuickControls2 Multimedia Concurrent ShaderTools GuiPrivate)
+qt_standard_project_setup(REQUIRES 6.8)
+
+add_library(audioroll-core STATIC
+    src/midi.cpp
+    src/midi_synth.cpp
+    src/wav.cpp
+    src/ffmpeg_audio.cpp
+    src/rollhints.cpp
+    src/loudness.cpp
+    src/spectrogram.cpp
+    src/aer.cpp
+    src/aer_events.cpp
+    src/aer_listen.cpp
+    src/aer_percussion.cpp
+    src/aer_repeats.cpp
+)
+target_include_directories(audioroll-core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_compile_features(audioroll-core PUBLIC cxx_std_20)
+target_link_libraries(audioroll-core PUBLIC Qt6::Core)
+
+qt_add_library(audioroll-gui-backend STATIC
+    gui/library.cpp
+    gui/jobs.cpp
+    gui/soundmodel.cpp
+    gui/pcmdevice.cpp
+)
+target_include_directories(audioroll-gui-backend PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/gui)
+target_link_libraries(audioroll-gui-backend PUBLIC audioroll-core Qt6::Core)
+
+set_source_files_properties(gui/qml/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
+
+qt_add_executable(AudioRoll MACOSX_BUNDLE gui/main.cpp)
+set_target_properties(AudioRoll PROPERTIES
+    OUTPUT_NAME "AudioRoll"
+    MACOSX_BUNDLE_BUNDLE_NAME "AudioRoll"
+)
+
+qt_add_qml_module(AudioRoll
+    URI AudioRoll
+    VERSION 1.0
+    SOURCES
+        gui/studio.cpp gui/studio.hpp
+        gui/fallingview.cpp gui/fallingview.hpp
+        gui/pianoroll.cpp gui/pianoroll.hpp
+        gui/spectrumroll.cpp gui/spectrumroll.hpp
+        gui/offscreenscene.cpp gui/offscreenscene.hpp
+        gui/videoexporter.cpp gui/videoexporter.hpp
+        gui/shapes.hpp gui/palette.hpp gui/tempomap.hpp
+    QML_FILES
+        gui/qml/Main.qml
+        gui/qml/Theme.qml
+        gui/qml/Sidebar.qml
+        gui/qml/PianoRollView.qml
+        gui/qml/StreamStage.qml
+        gui/qml/TransportBar.qml
+        gui/qml/RollFrame.qml
+        gui/qml/KeyLabels.qml
+        gui/qml/ExportPanel.qml
+        gui/qml/ExportCard.qml
+        gui/qml/Waveform.qml
+        gui/qml/ExportScene.qml
+        gui/qml/PillButton.qml
+        gui/qml/PillComboBox.qml
+        gui/qml/Chip.qml
+        gui/qml/Icon.qml
+)
+
+qt_add_shaders(AudioRoll "audioroll-shaders"
+    PREFIX "/audioroll"
+    BASE "gui"
+    FILES
+        gui/shaders/shape.vert
+        gui/shaders/shape.frag
+        gui/shaders/nv12.vert
+        gui/shaders/nv12.frag
+)
+
+target_link_libraries(AudioRoll PRIVATE
+    audioroll-gui-backend
+    Qt6::Quick
+    Qt6::QuickControls2
+    Qt6::Multimedia
+    Qt6::Concurrent
+    Qt6::GuiPrivate
+)
+
+if(APPLE)
+    enable_language(OBJCXX)
+    target_sources(AudioRoll PRIVATE gui/mediakeys.mm gui/mediakeys.hpp)
+    set_source_files_properties(gui/mediakeys.mm PROPERTIES COMPILE_OPTIONS -fobjc-arc)
+    target_link_libraries(AudioRoll PRIVATE "-framework MediaPlayer")
+endif()
+
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(spectrogram-test tests/spectrogram.cpp)
+    target_link_libraries(spectrogram-test PRIVATE audioroll-core)
+    add_test(NAME spectrogram COMMAND spectrogram-test)
+
+    add_executable(aer-test tests/aer.cpp)
+    target_link_libraries(aer-test PRIVATE audioroll-core)
+    add_test(NAME aer COMMAND aer-test)
+
+    add_executable(rollhints-test tests/rollhints.cpp)
+    target_link_libraries(rollhints-test PRIVATE audioroll-core)
+    add_test(NAME rollhints COMMAND rollhints-test)
+
+    add_executable(loudness-test tests/loudness.cpp)
+    target_link_libraries(loudness-test PRIVATE audioroll-gui-backend)
+    add_test(NAME loudness COMMAND loudness-test)
+
+    add_executable(midi-read-test tests/midi_read.cpp)
+    target_link_libraries(midi-read-test PRIVATE audioroll-core)
+    add_test(NAME midi-read COMMAND midi-read-test)
+
+    add_executable(gui-models-test tests/gui_models.cpp)
+    target_link_libraries(gui-models-test PRIVATE audioroll-gui-backend)
+    add_test(NAME gui-models COMMAND gui-models-test)
+
+    add_executable(ffmpeg-audio-test tests/ffmpeg_audio.cpp)
+    target_link_libraries(ffmpeg-audio-test PRIVATE audioroll-gui-backend)
+    add_test(NAME ffmpeg-audio COMMAND ffmpeg-audio-test)
+
+    add_executable(video-export-test
+        tests/video_export.cpp
+        gui/videoexporter.cpp
+        gui/offscreenscene.cpp
+        gui/studio.cpp
+        gui/fallingview.cpp
+        gui/pianoroll.cpp
+        gui/spectrumroll.cpp
+    )
+    target_include_directories(video-export-test PRIVATE gui)
+    target_link_libraries(video-export-test PRIVATE
+        audioroll-gui-backend
+        Qt6::Quick
+        Qt6::QuickControls2
+        Qt6::Multimedia
+        Qt6::Concurrent
+        Qt6::GuiPrivate
+    )
+    add_test(NAME video-export COMMAND video-export-test)
+
+    add_test(NAME gui-smoke COMMAND AudioRoll --smoke)
+    set_tests_properties(gui-smoke PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+endif()

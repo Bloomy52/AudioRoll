@@ -1,0 +1,314 @@
+#pragma once
+
+#include "jobs.hpp"
+#include "pcmdevice.hpp"
+#include "soundmodel.hpp"
+#include "spectrogram.hpp"
+
+#include <QColor>
+#include <QElapsedTimer>
+#include <QFileSystemWatcher>
+#include <QFutureWatcher>
+#include <QTimer>
+#include <QUrl>
+#include <QtQml/qqmlregistration.h>
+
+#include <array>
+#include <atomic>
+#include <functional>
+#include <memory>
+
+class QAudioSink;
+
+namespace audioroll::gui {
+
+class VideoExporter;
+
+// The application model: owns the open library of audio/MIDI files, the selected item, playback, and export actions.
+class Studio : public QObject {
+    Q_OBJECT
+    QML_ELEMENT
+
+    Q_PROPERTY(bool loaded READ loaded NOTIFY libraryChanged)
+    Q_PROPERTY(QString libraryName READ libraryName NOTIFY libraryChanged)
+    Q_PROPERTY(int audioCount READ audioCount NOTIFY libraryChanged)
+    Q_PROPERTY(int midiCount READ midiCount NOTIFY libraryChanged)
+    Q_PROPERTY(SoundFilterModel* sounds READ sounds CONSTANT)
+    Q_PROPERTY(QStringList scenes READ scenes NOTIFY libraryChanged)
+    Q_PROPERTY(QString libraryInfo READ libraryInfo NOTIFY libraryChanged)
+    Q_PROPERTY(QStringList libraryNotes READ libraryNotes NOTIFY libraryChanged)
+
+    Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
+    Q_PROPERTY(QString busyText READ busyText NOTIFY busyChanged)
+    Q_PROPERTY(QString status READ status NOTIFY statusChanged)
+    Q_PROPERTY(bool statusIsError READ statusIsError NOTIFY statusChanged)
+    Q_PROPERTY(QStringList notices READ notices NOTIFY noticesChanged)
+
+    Q_PROPERTY(int currentScene READ currentScene NOTIFY currentChanged)
+    Q_PROPERTY(int currentId READ currentId NOTIFY currentChanged)
+    Q_PROPERTY(QString currentName READ currentName NOTIFY currentChanged)
+    Q_PROPERTY(QString currentKind READ currentKind NOTIFY currentChanged)
+    Q_PROPERTY(QString currentSet READ currentSet NOTIFY currentChanged)
+    Q_PROPERTY(bool ready READ ready NOTIFY currentChanged)
+    Q_PROPERTY(int rate READ rate NOTIFY currentChanged)
+    Q_PROPERTY(double duration READ duration NOTIFY currentChanged)
+    Q_PROPERTY(bool hasLoop READ hasLoop NOTIFY currentChanged)
+    Q_PROPERTY(double loopStart READ loopStart NOTIFY currentChanged)
+    Q_PROPERTY(double loopEnd READ loopEnd NOTIFY currentChanged)
+    Q_PROPERTY(int sourceChannels READ sourceChannels NOTIFY currentChanged)
+    Q_PROPERTY(QStringList channelPairs READ channelPairs NOTIFY currentChanged)
+    Q_PROPERTY(int channelPair READ channelPair NOTIFY currentChanged)
+    Q_PROPERTY(QVariantList peaks READ peaks NOTIFY currentChanged)
+
+    Q_PROPERTY(bool analysing READ analysing NOTIFY spectrogramChanged)
+    // Which analysis listens to an audio track: 0 fast, 1 detailed notes, 2 acoustic events. Saved.
+    Q_PROPERTY(int analysisMode READ analysisMode WRITE setAnalysisMode NOTIFY analysisModeChanged)
+    // Prototype: detailed notes tracked by the hidden Markov tracker instead of the rules. Saved; re-tracks in place.
+    Q_PROPERTY(bool newTracker READ newTracker WRITE setNewTracker NOTIFY newTrackerChanged)
+    // Where an audio file's roll comes from: an analysisMode, or 3 for its MIDI sidecar.
+    Q_PROPERTY(int rollSource READ rollSource WRITE setRollSource NOTIFY rollSourceChanged)
+    Q_PROPERTY(bool hasMidi READ hasMidi NOTIFY rollSourceChanged)
+    Q_PROPERTY(bool usingMidi READ usingMidi NOTIFY rollSourceChanged)
+    Q_PROPERTY(QString midiName READ midiName NOTIFY rollSourceChanged)
+
+    Q_PROPERTY(int timebase READ timebase NOTIFY currentChanged)
+    Q_PROPERTY(int noteCount READ noteCount NOTIFY currentChanged)
+    Q_PROPERTY(QVariantList tracks READ tracks NOTIFY currentChanged)
+    Q_PROPERTY(QVariantList tempos READ tempos NOTIFY currentChanged)
+
+    Q_PROPERTY(bool playing READ playing NOTIFY playingChanged)
+    Q_PROPERTY(bool repeat READ repeat WRITE setRepeat NOTIFY repeatChanged)
+    Q_PROPERTY(double volume READ volume WRITE setVolume NOTIFY volumeChanged)
+    Q_PROPERTY(bool autoVolume READ autoVolume WRITE setAutoVolume NOTIFY autoVolumeChanged)
+    Q_PROPERTY(double autoGainDb READ autoGainDb NOTIFY currentChanged)
+    Q_PROPERTY(double position READ position NOTIFY positionChanged)
+
+    Q_PROPERTY(bool canExportVideo READ canExportVideo NOTIFY videoChanged)
+    Q_PROPERTY(bool exportingVideo READ exportingVideo NOTIFY videoChanged)
+    Q_PROPERTY(bool videoWritten READ videoWritten NOTIFY videoChanged)
+    Q_PROPERTY(bool hasVideoEncoder READ hasVideoEncoder NOTIFY videoChanged)
+    Q_PROPERTY(bool hasHardwareVideoEncoder READ hasHardwareVideoEncoder NOTIFY videoChanged)
+    Q_PROPERTY(bool canPlay READ canPlay NOTIFY currentChanged)
+    Q_PROPERTY(bool canRenderWav READ canRenderWav NOTIFY currentChanged)
+
+public:
+    explicit Studio(QObject* parent = nullptr);
+    ~Studio() override;
+
+    bool loaded() const { return library_ != nullptr; }
+    QString libraryName() const;
+    int audioCount() const { return sourceModel_.count(QStringLiteral("audio")); }
+    int midiCount() const { return sourceModel_.count(QStringLiteral("midi")); }
+    SoundFilterModel* sounds() { return &filter_; }
+    QStringList scenes() const;
+    QString libraryInfo() const;
+    QStringList libraryNotes() const { return libraryNotes_; }
+
+    bool busy() const { return busyJobs_ > 0; }
+    QString busyText() const { return busyText_; }
+    QString status() const { return status_; }
+    bool statusIsError() const { return statusIsError_; }
+    QStringList notices() const { return notices_; }
+
+    int currentScene() const { return current_ ? scene_ : -1; }
+    int currentId() const { return current_ ? current_->id : -1; }
+    QString currentName() const { return currentName_; }
+    QString currentKind() const;
+    QString currentSet() const { return currentSet_; }
+    bool ready() const { return current_ != nullptr; }
+    int rate() const { return current_ ? int(current_->rate) : 0; }
+    double duration() const;
+    bool hasLoop() const { return current_ && current_->loop; }
+    double loopStart() const;
+    double loopEnd() const;
+    int sourceChannels() const { return current_ ? int(current_->sourceChannels) : 0; }
+    QStringList channelPairs() const;
+    int channelPair() const { return current_ ? int(current_->channelPair) : 0; }
+    QVariantList peaks() const;
+
+    bool analysing() const { return analysing_; }
+    int analysisMode() const { return int(analysisMode_); }
+    void setAnalysisMode(int mode);
+    bool newTracker() const { return newTracker_; }
+    void setNewTracker(bool on);
+    std::shared_ptr<const Spectrogram> spectrogram() const { return spectrogram_; }
+
+    int timebase() const;
+    int noteCount() const;
+    QVariantList tracks() const;
+    QVariantList tempos() const;
+
+    const SequencePlan* plan() const {
+        if (!current_) return nullptr;
+        if (current_->plan) return &*current_->plan;
+        return usingMidi() ? &*current_->midiPlan : nullptr;
+    }
+    bool hasMidi() const { return current_ && current_->midiPlan.has_value(); }
+    bool usingMidi() const { return hasMidi() && !midiOverridden_; }
+    QString midiName() const;
+    static constexpr int midiSource = 3;
+    int rollSource() const { return usingMidi() ? midiSource : analysisMode(); }
+    void setRollSource(int source);
+
+    bool playing() const { return playing_; }
+    bool repeat() const { return repeat_; }
+    double volume() const { return volume_; }
+    void setRepeat(bool repeat);
+    void setVolume(double volume);
+    bool autoVolume() const { return autoVolume_; }
+    void setAutoVolume(bool enabled);
+    double autoGainDb() const { return current_ ? current_->autoGainDb : 0.0; }
+
+    double position() const;
+    double audiblePosition() const;
+    bool canPlay() const { return current_ != nullptr && !current_->pcm.empty(); }
+    bool canRenderWav() const { return canPlay(); }
+
+    bool canExportVideo() const;
+    bool exportingVideo() const;
+    bool videoWritten() const { return videoWritten_; }
+    bool hasVideoEncoder() const;
+    bool hasHardwareVideoEncoder() const;
+
+    std::shared_ptr<const LoadedSound> sound() const { return current_; }
+
+    // Open an audio file, a MIDI file, or a folder of them.
+    Q_INVOKABLE void openPath(const QUrl& url);
+    // Attach an external MIDI file as a synced roll overlay for the currently loaded audio file.
+    Q_INVOKABLE void attachMidi(const QUrl& url);
+    Q_INVOKABLE void selectSound(int id);
+    Q_INVOKABLE void selectEntry(int scene, int id);
+    Q_INVOKABLE void selectChannelPair(int pair);
+
+    Q_INVOKABLE void togglePlay();
+    Q_INVOKABLE void play();
+    Q_INVOKABLE void pause();
+    Q_INVOKABLE void stop();
+    Q_INVOKABLE void seek(double seconds);
+
+    Q_INVOKABLE void renderWav(const QUrl& target);
+    Q_INVOKABLE void exportVideo(const QUrl& target, int width, int height, int fps,
+                                 const QString& container = QStringLiteral("mp4"),
+                                 const QString& videoCodec = QStringLiteral("h264"),
+                                 const QString& audioCodec = QStringLiteral("aac"),
+                                 const QString& hardwareAccel = QStringLiteral("auto"));
+    Q_INVOKABLE void cancelVideo();
+
+    Q_INVOKABLE bool isVideoCodecSupported(const QString& videoCodec, const QString& container) const;
+    Q_INVOKABLE bool isAudioCodecSupported(const QString& audioCodec, const QString& container) const;
+    Q_INVOKABLE QColor trackColor(int track) const;
+    Q_INVOKABLE QString suggestedFolder() const;
+    Q_INVOKABLE QString suggestedName(const QString& extension) const;
+
+signals:
+    void libraryChanged();
+    void busyChanged();
+    void statusChanged();
+    void noticesChanged();
+    void currentChanged();
+    void playingChanged();
+    void repeatChanged();
+    void volumeChanged();
+    void autoVolumeChanged();
+    void positionChanged();
+    void spectrogramChanged();
+    void analysisModeChanged();
+    void newTrackerChanged();
+    void rollSourceChanged();
+    void videoChanged();
+
+private:
+    struct LoadOutcome {
+        std::shared_ptr<LoadedSound> sound;
+        QString error;
+    };
+    struct ExportOutcome {
+        ExportResult result;
+        QString error;
+    };
+
+    void install(std::shared_ptr<const MediaLibrary> library);
+    void report(const QString& message, bool error = false);
+    void setBusy(int delta, const QString& text = {});
+    void clearCurrent();
+    void loadAsync(const MediaEntry& entry, unsigned pair, bool switchingPair,
+                   std::shared_ptr<const DecodedAudio> cachedDecoded = nullptr);
+    void finishLoad(const LoadOutcome& outcome, std::uint64_t token, bool switchingPair);
+    void runExport(const QString& label, const QUrl& target, std::function<ExportResult()> job);
+
+    void analyzeAsync();
+    void showAnalysis();
+    void startAnalysis(StreamAnalysis mode);
+    void analysisFinished(StreamAnalysis mode, std::shared_ptr<const Spectrogram> result, std::uint64_t generation,
+                          bool newTracker);
+    void analyzePartner();
+    void cancelRetrack();
+    void dropSpectrogram();
+
+    void watchRollHints();
+    void reloadRollHints();
+    void retrackAsync();
+
+    void startAudio();
+    void teardownAudio();
+    bool startSink();
+    void playbackFailed();
+    void tick();
+    double playbackGain() const;
+    void resetClock() { clockValid_ = false; }
+
+    std::shared_ptr<const MediaLibrary> library_;
+    int scene_ = 0;
+    std::uint64_t openToken_ = 0;
+    QStringList libraryNotes_;
+    SoundModel sourceModel_;
+    SoundFilterModel filter_;
+
+    int busyJobs_ = 0;
+    QString busyText_, status_;
+    bool statusIsError_ = false;
+    QStringList notices_;
+
+    std::shared_ptr<LoadedSound> current_;
+    std::shared_ptr<const Spectrogram> spectrogram_;
+    struct Analysis {
+        std::shared_ptr<const Spectrogram> grid;
+        std::shared_ptr<std::atomic<bool>> cancel;
+        std::uint64_t generation = 0;
+        bool newTracker = false;
+    };
+    std::array<Analysis, 3> analyses_;
+    Analysis& analysis(StreamAnalysis mode) { return analyses_[std::size_t(mode)]; }
+    std::uint64_t analysisToken_ = 0;
+    bool analysing_ = false;
+    bool retracking_ = false;
+    QFileSystemWatcher rollWatcher_;
+    QTimer rollReload_;
+    QByteArray rollText_, midiBytes_;
+    QStringList rollProblems_;
+    bool midiOverridden_ = false;
+    std::uint64_t hintsGeneration_ = 0, retrackToken_ = 0;
+    std::shared_ptr<std::atomic<bool>> cancelRetrack_;
+    StreamAnalysis analysisMode_ = StreamAnalysis::Detailed;
+    bool newTracker_ = false;
+    NoteTracker tracker() const { return newTracker_ ? NoteTracker::Hmm : NoteTracker::Rules; }
+    QString currentName_, currentSet_, exportFolder_;
+    int pending_ = -1;
+    std::uint64_t loadToken_ = 0;
+    VideoExporter* video_ = nullptr;
+    bool videoWritten_ = false;
+
+    bool playing_ = false, repeat_ = false;
+    double volume_ = 0.8;
+    bool autoVolume_ = true;
+    std::unique_ptr<PcmDevice> device_;
+    std::unique_ptr<QAudioSink> sink_;
+    struct AudioTrace;
+    std::unique_ptr<AudioTrace> audioTrace_;
+    QTimer ticker_;
+    QElapsedTimer clock_;
+    mutable double clockPosition_ = 0, clockAt_ = 0, clockStart_ = -1;
+    mutable bool clockValid_ = false;
+};
+
+}
