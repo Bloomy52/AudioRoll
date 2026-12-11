@@ -59,6 +59,8 @@ class Studio : public QObject {
     Q_PROPERTY(int sourceChannels READ sourceChannels NOTIFY currentChanged)
     Q_PROPERTY(QStringList channelPairs READ channelPairs NOTIFY currentChanged)
     Q_PROPERTY(int channelPair READ channelPair NOTIFY currentChanged)
+    Q_PROPERTY(QStringList audioTracks READ audioTracks NOTIFY currentChanged)
+    Q_PROPERTY(int audioTrack READ audioTrack NOTIFY currentChanged)
     Q_PROPERTY(QVariantList peaks READ peaks NOTIFY currentChanged)
 
     Q_PROPERTY(bool analysing READ analysing NOTIFY spectrogramChanged)
@@ -134,6 +136,8 @@ public:
     int sourceChannels() const { return current_ ? int(current_->sourceChannels) : 0; }
     QStringList channelPairs() const;
     int channelPair() const { return current_ ? int(current_->channelPair) : 0; }
+    QStringList audioTracks() const;
+    int audioTrack() const { return current_ && current_->decoded ? int(current_->decoded->trackIndex) : 0; }
     QVariantList peaks() const;
 
     bool analysing() const { return analysing_; }
@@ -210,6 +214,7 @@ public:
     Q_INVOKABLE void selectSound(int id);
     Q_INVOKABLE void selectEntry(int scene, int id);
     Q_INVOKABLE void selectChannelPair(int pair);
+    Q_INVOKABLE void selectAudioTrack(int track);
 
     Q_INVOKABLE void togglePlay();
     Q_INVOKABLE void play();
@@ -264,9 +269,9 @@ private:
     void report(const QString& message, bool error = false);
     void setBusy(int delta, const QString& text = {});
     void clearCurrent();
-    void loadAsync(const MediaEntry& entry, unsigned pair, bool switchingPair,
-                   std::shared_ptr<const DecodedAudio> cachedDecoded = nullptr);
-    void finishLoad(const LoadOutcome& outcome, std::uint64_t token, bool switchingPair);
+    void loadAsync(const MediaEntry& entry, unsigned pair, bool switchingStream, bool switchingTrack,
+                   std::shared_ptr<const DecodedAudio> cachedDecoded = nullptr, unsigned audioTrack = 0);
+    void finishLoad(const LoadOutcome& outcome, std::uint64_t token, bool switchingStream, bool switchingTrack);
     void runExport(const QString& label, const QUrl& target, std::function<ExportResult()> job);
 
     void analyzeAsync();

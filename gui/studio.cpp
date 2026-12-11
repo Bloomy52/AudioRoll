@@ -168,6 +168,15 @@ QStringList Studio::channelPairs() const {
     return labels;
 }
 
+QStringList Studio::audioTracks() const {
+    QStringList labels;
+    if (!current_ || !current_->decoded) return labels;
+    for (const auto& track : current_->decoded->tracks) {
+        labels.push_back(QString::fromStdString(track.label));
+    }
+    return labels;
+}
+
 QVariantList Studio::peaks() const {
     QVariantList list;
     if (current_) {
@@ -341,7 +350,7 @@ void Studio::selectSound(int id) {
     clearCurrent();
     currentName_ = QString::fromStdString(entry.name);
     currentSet_ = QString::fromStdString(entry.group);
-    loadAsync(entry, 0, false);
+    loadAsync(entry, 0, false, false);
     emit currentChanged();
 }
 
@@ -358,7 +367,18 @@ void Studio::selectChannelPair(int pair) {
     }
     const auto& entries = library_->scenes[std::size_t(scene_)].entries;
     if (current_->id < 0 || std::size_t(current_->id) >= entries.size()) return;
-    loadAsync(entries[std::size_t(current_->id)], unsigned(pair), true, current_->decoded);
+    loadAsync(entries[std::size_t(current_->id)], unsigned(pair), true, false, current_->decoded,
+              unsigned(audioTrack()));
+}
+
+void Studio::selectAudioTrack(int track) {
+    if (busy() || !current_ || current_->kind != MediaKind::Audio || !current_->decoded || track < 0 ||
+        static_cast<std::size_t>(track) >= current_->decoded->tracks.size() || track == audioTrack()) {
+        return;
+    }
+    const auto& entries = library_->scenes[std::size_t(scene_)].entries;
+    if (current_->id < 0 || std::size_t(current_->id) >= entries.size()) return;
+    loadAsync(entries[std::size_t(current_->id)], 0, true, true, nullptr, unsigned(track));
 }
 
 void Studio::cancelRetrack() {
@@ -599,29 +619,33 @@ void Studio::retrackAsync() {
     }));
 }
 
-void Studio::loadAsync(const MediaEntry& entry, unsigned pair, bool switchingPair,
-                       std::shared_ptr<const DecodedAudio> cachedDecoded) {
+void Studio::loadAsync(const MediaEntry& entry, unsigned pair, bool switchingStream, bool switchingTrack,
+                       std::shared_ptr<const DecodedAudio> cachedDecoded, unsigned audioTrack) {
     const auto token = ++loadToken_;
-    setBusy(+1, switchingPair ? tr("Switching channels…") : tr("Loading %1…").arg(currentName_));
+    const QString label = switchingTrack ? tr("Extracting audio track…")
+                          : switchingStream ? tr("Switching channels…")
+                          : (isVideoExtension(entry.path) ? tr("Extracting audio from %1…").arg(currentName_)
+                                                           : tr("Loading %1…").arg(currentName_));
+    setBusy(+1, label);
     auto* watcher = new QFutureWatcher<LoadOutcome>(this);
-    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, token, switchingPair] {
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, token, switchingStream, switchingTrack] {
         const auto outcome = watcher->result();
         watcher->deleteLater();
         setBusy(-1);
-        finishLoad(outcome, token, switchingPair);
+        finishLoad(outcome, token, switchingStream, switchingTrack);
     });
-    watcher->setFuture(QtConcurrent::run([entry, pair, cachedDecoded]() -> LoadOutcome {
+    watcher->setFuture(QtConcurrent::run([entry, pair, cachedDecoded, audioTrack]() -> LoadOutcome {
         try {
-            return {std::make_shared<LoadedSound>(loadSound(entry, pair, cachedDecoded)), {}};
+            return {std::make_shared<LoadedSound>(loadSound(entry, pair, cachedDecoded, audioTrack)), {}};
         } catch (const std::exception& error) {
             return {nullptr, describe(error)};
         }
     }));
 }
 
-void Studio::finishLoad(const LoadOutcome& outcome, std::uint64_t token, bool switchingPair) {
+void Studio::finishLoad(const LoadOutcome& outcome, std::uint64_t token, bool switchingStream, bool switchingTrack) {
     if (token != loadToken_) return;
-    if (switchingPair) {
+    if (switchingStream) {
         if (outcome.sound) {
             const auto seconds = position();
             const auto resume = playing_;
@@ -633,9 +657,17 @@ void Studio::finishLoad(const LoadOutcome& outcome, std::uint64_t token, bool sw
             startAudio();
             seek(seconds);
             if (resume) play();
-            if (!resume || playing_) report(tr("Listening to channels %1").arg(channelPairs().at(channelPair())));
+            if (!resume || playing_) {
+                if (switchingTrack && !audioTracks().isEmpty()) {
+                    report(tr("Listening to %1").arg(audioTracks().at(audioTrack())));
+                } else {
+                    report(tr("Listening to channels %1").arg(channelPairs().at(channelPair())));
+                }
+            }
         } else {
-            report(tr("Could not switch channels: %1").arg(outcome.error), true);
+            report(switchingTrack ? tr("Could not extract audio track: %1").arg(outcome.error)
+                                  : tr("Could not switch channels: %1").arg(outcome.error),
+                   true);
         }
         emit currentChanged();
         return;

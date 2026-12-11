@@ -42,9 +42,10 @@ struct LoadedSound {
 
 constexpr std::size_t peakBins = 1200;
 
-// Loads and decodes an audio file (via FFmpeg) or parses/synthesizes a MIDI file. Throws audioroll::Error.
+// Loads and decodes an audio/video file (via FFmpeg) or parses/synthesizes a MIDI file. Throws audioroll::Error.
 LoadedSound loadSound(const MediaEntry& entry, unsigned channelPair = 0,
-                      std::shared_ptr<const DecodedAudio> cachedDecoded = nullptr);
+                      std::shared_ptr<const DecodedAudio> cachedDecoded = nullptr,
+                      unsigned audioTrack = 0);
 
 std::vector<float> peaksOf(const std::vector<std::int16_t>& stereo);
 

@@ -53,10 +53,11 @@ C.ApplicationWindow {
 
     FileDialog {
         id: fileDialog
-        title: "Open audio or MIDI"
+        title: "Open audio, video, or MIDI"
         nameFilters: [
-            "Audio & MIDI (*.wav *.mp3 *.flac *.ogg *.opus *.m4a *.aac *.aiff *.aif *.wma *.wv *.mka *.mid *.midi)",
-            "Audio files (*.wav *.mp3 *.flac *.ogg *.opus *.m4a *.aac *.aiff *.aif *.wma *.wv *.mka *.mp4 *.mov *.mkv *.webm)",
+            "Audio, Video & MIDI (*.wav *.mp3 *.flac *.ogg *.opus *.m4a *.aac *.aiff *.aif *.wma *.wv *.mka *.mp4 *.m4v *.mov *.mkv *.webm *.avi *.ts *.mts *.m2ts *.mpg *.mpeg *.wmv *.flv *.ogv *.3gp *.mid *.midi)",
+            "Audio files (*.wav *.mp3 *.flac *.ogg *.opus *.m4a *.aac *.aiff *.aif *.wma *.wv *.mka *.caf *.ac3 *.dts)",
+            "Video files (*.mp4 *.m4v *.mov *.mkv *.webm *.avi *.ts *.mts *.m2ts *.mpg *.mpeg *.wmv *.flv *.ogv *.3gp *.3g2)",
             "MIDI files (*.mid *.midi)",
             "All files (*)"
         ]
@@ -188,7 +189,7 @@ C.ApplicationWindow {
                                 ? core.status
                                 : (core.loaded
                                    ? "Pick an audio or MIDI file from the library."
-                                   : "Drop an audio file, MIDI file, or folder here, or press "
+                                   : "Drop an audio, video, or MIDI file, or folder here, or press "
                                      + (Qt.platform.os === "osx" ? "⌘O." : "Ctrl+O."))
                             color: Theme.fgDim
                             font.pixelSize: 15

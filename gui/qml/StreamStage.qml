@@ -71,6 +71,24 @@ ColumnLayout {
                 tip: qsTr("Pair an external .mid or .midi file with this audio track for synchronized piano roll display and video export.")
             }
             Row {
+                visible: root.studio.audioTracks.length > 1
+                spacing: 6
+                UiText {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: qsTr("Audio track")
+                }
+                PillComboBox {
+                    model: root.studio.audioTracks
+                    currentIndex: root.studio.audioTrack
+                    enabled: !root.studio.busy
+                    Accessible.name: qsTr("Audio track")
+                    onActivated: index => {
+                        root.studio.selectAudioTrack(index)
+                        currentIndex = Qt.binding(() => root.studio.audioTrack)
+                    }
+                }
+            }
+            Row {
                 visible: root.studio.channelPairs.length > 1
                 spacing: 6
                 UiText {

@@ -141,9 +141,9 @@ LoadedSound loadMidiSound(const MediaEntry& entry) {
 }
 
 LoadedSound loadAudioSound(const MediaEntry& entry, unsigned channelPair,
-                           std::shared_ptr<const DecodedAudio> cachedDecoded) {
+                           std::shared_ptr<const DecodedAudio> cachedDecoded, unsigned audioTrack) {
     auto decoded = cachedDecoded ? std::move(cachedDecoded)
-                                 : std::make_shared<const DecodedAudio>(decodeAudioWithFfmpeg(entry.path));
+                                 : std::make_shared<const DecodedAudio>(decodeAudioWithFfmpeg(entry.path, audioTrack));
     if (decoded->channels == 0 || decoded->rate == 0) {
         throw Error("invalid_audio", 0, "decoded audio has no channels or sample rate");
     }
@@ -286,9 +286,9 @@ RollHints loadRollHints(const fs::path& sidecar, const std::string& sound, std::
 }
 
 LoadedSound loadSound(const MediaEntry& entry, unsigned channelPair,
-                      std::shared_ptr<const DecodedAudio> cachedDecoded) {
+                      std::shared_ptr<const DecodedAudio> cachedDecoded, unsigned audioTrack) {
     if (entry.kind == MediaKind::Midi) return loadMidiSound(entry);
-    return loadAudioSound(entry, channelPair, std::move(cachedDecoded));
+    return loadAudioSound(entry, channelPair, std::move(cachedDecoded), audioTrack);
 }
 
 namespace {
