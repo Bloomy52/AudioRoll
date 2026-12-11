@@ -10,6 +10,7 @@ C.ApplicationWindow {
     height: 860
     minimumWidth: 1080
     minimumHeight: 660
+    property bool spatialPanelOpen: false
     visible: true
     title: core.loaded ? (core.currentName.length ? core.currentName + " — AudioRoll" : core.libraryName + " — AudioRoll") : "AudioRoll"
     color: Theme.ink
@@ -88,6 +89,7 @@ C.ApplicationWindow {
             if (core.tempos.length > 0) facts.push(core.tempos[0].bpm + " BPM")
         }
         if (core.hasLoop) facts.push("loops " + Theme.clock(core.loopStart) + " to " + Theme.clock(core.loopEnd))
+        if (core.spatialSupported && core.spatialEnabled) facts.push("Spatial 3D")
         return facts.join(", ")
     }
 
@@ -241,7 +243,18 @@ C.ApplicationWindow {
             TransportBar {
                 Layout.fillWidth: true
                 studio: core
+                spatialPanelOpen: window.spatialPanelOpen
+                onSpatialPanelToggled: window.spatialPanelOpen = !window.spatialPanelOpen
             }
-            }
+        }
+
+        SpatialStagePanel {
+            visible: core.spatialSupported && window.spatialPanelOpen
+            Layout.preferredWidth: 296
+            Layout.fillWidth: false
+            Layout.fillHeight: true
+            studio: core
+            onCloseRequested: window.spatialPanelOpen = false
+        }
     }
 }

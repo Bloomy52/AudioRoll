@@ -6,6 +6,8 @@ import AudioRoll
 Rectangle {
     id: root
     required property Studio studio
+    property bool spatialPanelOpen: false
+    signal spatialPanelToggled
     implicitHeight: 72
     radius: 16
     color: Theme.surface
@@ -145,6 +147,25 @@ Rectangle {
             showText: !root.compact
             on: root.studio.repeat
             onClicked: root.studio.repeat = !root.studio.repeat
+        }
+
+        ToggleButton {
+            visible: root.studio.spatialSupported
+            text: "Spatial"
+            glyph: "spatial"
+            showText: !root.compact
+            on: root.studio.spatialEnabled
+            onClicked: root.studio.spatialEnabled = !root.studio.spatialEnabled
+            tip: "Render 3D binaural spatial audio using macOS AVFoundation."
+        }
+
+        ToggleButton {
+            visible: root.studio.spatialSupported
+            text: "Stage"
+            showText: !root.compact
+            on: root.spatialPanelOpen
+            onClicked: root.spatialPanelToggled()
+            tip: "Open the 3D spatial soundstage and room acoustics controls."
         }
 
         ToggleButton {

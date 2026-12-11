@@ -80,8 +80,10 @@ ColumnLayout {
                 PillComboBox {
                     model: root.studio.channelPairs
                     currentIndex: root.studio.channelPair
-                    enabled: !root.studio.busy
+                    enabled: !root.studio.busy && !(root.studio.spatialSupported && root.studio.spatialEnabled)
                     Accessible.name: qsTr("Playback channels")
+                    ToolTip.visible: hovered && root.studio.spatialSupported && root.studio.spatialEnabled
+                    ToolTip.text: qsTr("Spatial audio renders all %1 channels at once.").arg(root.studio.sourceChannels)
                     onActivated: index => {
                         root.studio.selectChannelPair(index)
                         currentIndex = Qt.binding(() => root.studio.channelPair)

@@ -26,7 +26,8 @@ Item {
         "warning": { line: "M12 3.500 L22 20.500 H2 Z M12 10 V14 M12 17.300 V17.400" },
         "chevron-down": { line: "M6 9 L12 15 L18 9" },
         "plus": { line: "M5 12 H19 M12 5 V19" },
-        "minus": { line: "M5 12 H19" }
+        "minus": { line: "M5 12 H19" },
+        "spatial": { fill: "M12 10.2 A1.8 1.8 0 1 0 12 13.8 A1.8 1.8 0 1 0 12 10.2 Z", line: "M7.5 16.5 A6.4 6.4 0 0 1 7.5 7.5 M16.5 7.5 A6.4 6.4 0 0 1 16.5 16.5 M4.5 19.5 A10.6 10.6 0 0 1 4.5 4.5 M19.5 4.5 A10.6 10.6 0 0 1 19.5 19.5" }
     })
     readonly property var path: paths[name] || ({})
 

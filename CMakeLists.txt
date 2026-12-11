@@ -100,6 +100,7 @@ qt_add_qml_module(AudioRoll
         gui/qml/ExportCard.qml
         gui/qml/Waveform.qml
         gui/qml/ExportScene.qml
+        gui/qml/SpatialStagePanel.qml
         gui/qml/PillButton.qml
         gui/qml/PillComboBox.qml
         gui/qml/ToggleButton.qml
