@@ -81,12 +81,14 @@ std::optional<std::uint64_t> parseUnsignedTag(const QJsonObject& tags, std::init
     return std::nullopt;
 }
 
-std::optional<SampleLoop> probeLoopTags(const QString& ffprobe, const QString& filePath, std::uint32_t totalFrames) {
+std::optional<SampleLoop> probeLoopTags(const QString& ffprobe, const QString& filePath, std::uint32_t totalFrames,
+                                      unsigned audioTrack) {
     if (ffprobe.isEmpty() || totalFrames == 0) return std::nullopt;
     QProcess process;
     quietProcess(process);
+    const QString streamSpec = QStringLiteral("a:%1").arg(audioTrack);
     process.start(ffprobe, {"-v", "quiet", "-print_format", "json", "-show_streams", "-show_format",
-                            "-select_streams", "a:0", filePath});
+                            "-select_streams", streamSpec, filePath});
     if (!process.waitForFinished(5000) || process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0) {
         if (process.state() != QProcess::NotRunning) {
             process.kill();
@@ -119,6 +121,21 @@ std::optional<SampleLoop> probeLoopTags(const QString& ffprobe, const QString& f
     return SampleLoop{static_cast<std::uint32_t>(*loopStart), static_cast<std::uint32_t>(*loopEnd)};
 }
 
+QString buildTrackLabel(unsigned index, const QString& title, const QString& language,
+                        const QString& codec, unsigned channels) {
+    QStringList parts;
+    parts << QStringLiteral("Track %1").arg(index + 1);
+    if (!title.isEmpty()) parts << title;
+    else if (!language.isEmpty() && language.compare(QLatin1String("und"), Qt::CaseInsensitive) != 0) {
+        parts << language.toUpper();
+    }
+    if (channels == 1) parts << QStringLiteral("Mono");
+    else if (channels == 2) parts << QStringLiteral("Stereo");
+    else if (channels > 0) parts << QStringLiteral("%1 ch").arg(channels);
+    if (!codec.isEmpty()) parts << codec.toUpper();
+    return parts.join(QStringLiteral(" · "));
+}
+
 }
 
 QString findFfmpegExecutable() {
@@ -127,6 +144,67 @@ QString findFfmpegExecutable() {
 
 QString findFfprobeExecutable() {
     return findTool("AUDIOROLL_FFPROBE", QStringLiteral("ffprobe"), findFfmpegExecutable());
+}
+
+std::vector<AudioTrackInfo> probeAudioTracks(const std::filesystem::path& path) {
+    std::vector<AudioTrackInfo> result;
+    const QString ffprobe = findFfprobeExecutable();
+    if (ffprobe.isEmpty()) return result;
+    const QString filePath = QString::fromStdString(toUtf8(path));
+    if (!QFileInfo::exists(filePath)) return result;
+
+    QProcess process;
+    quietProcess(process);
+    process.start(ffprobe, {"-v", "quiet", "-print_format", "json", "-show_streams", "-select_streams", "a", filePath});
+    if (!process.waitForFinished(5000) || process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0) {
+        if (process.state() != QProcess::NotRunning) {
+            process.kill();
+            process.waitForFinished(500);
+        }
+        return result;
+    }
+
+    const auto doc = QJsonDocument::fromJson(process.readAllStandardOutput());
+    if (!doc.isObject()) return result;
+    const auto streams = doc.object().value(QStringLiteral("streams")).toArray();
+    result.reserve(static_cast<std::size_t>(streams.size()));
+    for (int i = 0; i < streams.size(); ++i) {
+        const auto obj = streams.at(i).toObject();
+        const auto tags = obj.value(QStringLiteral("tags")).toObject();
+        const auto findTag = [&](std::initializer_list<const char*> keys) -> QString {
+            for (auto it = tags.begin(); it != tags.end(); ++it) {
+                const auto lower = it.key().toLower();
+                for (const char* k : keys) {
+                    if (lower == QLatin1String(k)) {
+                        const auto val = it.value().toString().trimmed();
+                        if (!val.isEmpty()) return val;
+                    }
+                }
+            }
+            return {};
+        };
+
+        AudioTrackInfo info;
+        info.index = static_cast<unsigned>(i);
+        info.channels = static_cast<unsigned>(std::max(0, obj.value(QStringLiteral("channels")).toInt()));
+        bool rateOk = false;
+        const auto rateVal = obj.value(QStringLiteral("sample_rate")).toString().toUInt(&rateOk);
+        info.rate = rateOk ? rateVal : 0;
+        const auto codec = obj.value(QStringLiteral("codec_name")).toString().trimmed();
+        const auto language = findTag({"language"});
+        const auto title = findTag({"title", "handler_name"});
+        // Ignore generic MP4/MOV handler names like "SoundHandler" when no real title is set.
+        const auto cleanTitle = (title.compare(QLatin1String("SoundHandler"), Qt::CaseInsensitive) == 0 ||
+                                 title.compare(QLatin1String("Core Media Audio"), Qt::CaseInsensitive) == 0)
+                                    ? QString()
+                                    : title;
+        info.codec = codec.toStdString();
+        info.language = language.toStdString();
+        info.title = cleanTitle.toStdString();
+        info.label = buildTrackLabel(info.index, cleanTitle, language, codec, info.channels).toStdString();
+        result.push_back(std::move(info));
+    }
+    return result;
 }
 
 DecodedAudio parseFfmpegWavStream(const std::vector<std::uint8_t>& bytes) {
@@ -190,7 +268,7 @@ DecodedAudio parseFfmpegWavStream(const std::vector<std::uint8_t>& bytes) {
     return result;
 }
 
-DecodedAudio decodeAudioWithFfmpeg(const std::filesystem::path& path) {
+DecodedAudio decodeAudioWithFfmpeg(const std::filesystem::path& path, unsigned audioTrack) {
     const QString ffmpeg = findFfmpegExecutable();
     if (ffmpeg.isEmpty()) {
         throw Error("ffmpeg_missing", 0,
@@ -203,10 +281,16 @@ DecodedAudio decodeAudioWithFfmpeg(const std::filesystem::path& path) {
         throw Error("open_failed", 0, "audio file does not exist");
     }
 
+    auto tracks = probeAudioTracks(path);
+    if (!tracks.empty() && audioTrack >= tracks.size()) {
+        throw Error("missing_audio_track", 0, "the selected audio track does not exist in this file");
+    }
+
+    const QString mapArg = QStringLiteral("0:a:%1").arg(audioTrack);
     QProcess process;
     quietProcess(process);
     process.start(ffmpeg, {"-hide_banner", "-loglevel", "error", "-i", filePath,
-                           "-map", "0:a:0", "-vn", "-sn", "-dn", "-c:a", "pcm_s16le", "-f", "wav", "pipe:1"});
+                           "-map", mapArg, "-vn", "-sn", "-dn", "-c:a", "pcm_s16le", "-f", "wav", "pipe:1"});
     if (!process.waitForStarted(5000)) {
         throw Error("decode_failed", 0, "could not start ffmpeg to decode audio");
     }
@@ -231,15 +315,21 @@ DecodedAudio decodeAudioWithFfmpeg(const std::filesystem::path& path) {
 
     if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0) {
         const auto detail = QString::fromUtf8(stderrBytes).trimmed();
+        if (detail.contains(QLatin1String("matches no streams"), Qt::CaseInsensitive) ||
+            detail.contains(QLatin1String("does not contain any stream"), Qt::CaseInsensitive)) {
+            throw Error("no_audio_track", 0, "this file contains no audio track to extract");
+        }
         const auto msg = detail.isEmpty() ? std::string("ffmpeg could not decode this audio file")
                                           : detail.section('\n', -1).toStdString();
         throw Error("decode_failed", 0, msg.c_str());
     }
 
     auto decoded = parseFfmpegWavStream(wavBytes);
+    decoded.trackIndex = audioTrack;
+    decoded.tracks = std::move(tracks);
     decoded.loop = readWavLoop(path, decoded.frames);
     if (!decoded.loop) {
-        decoded.loop = probeLoopTags(findFfprobeExecutable(), filePath, decoded.frames);
+        decoded.loop = probeLoopTags(findFfprobeExecutable(), filePath, decoded.frames, audioTrack);
     }
     return decoded;
 }

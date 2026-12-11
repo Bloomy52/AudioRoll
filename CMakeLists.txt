@@ -5,7 +5,7 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-find_package(Qt6 6.8 REQUIRED COMPONENTS Quick QuickControls2 Multimedia Concurrent ShaderTools GuiPrivate)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Gui Quick QuickControls2 Multimedia Concurrent ShaderTools GuiPrivate)
 qt_standard_project_setup(REQUIRES 6.8)
 
 include(cmake/AudioRollOut.cmake)
@@ -28,14 +28,24 @@ target_include_directories(audioroll-core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src
 target_compile_features(audioroll-core PUBLIC cxx_std_20)
 target_link_libraries(audioroll-core PUBLIC Qt6::Core)
 
+if(APPLE)
+    enable_language(OBJCXX)
+endif()
+
 qt_add_library(audioroll-gui-backend STATIC
     gui/library.cpp
     gui/jobs.cpp
     gui/soundmodel.cpp
     gui/pcmdevice.cpp
+    gui/spatialaudio.cpp
 )
 target_include_directories(audioroll-gui-backend PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/gui)
-target_link_libraries(audioroll-gui-backend PUBLIC audioroll-core Qt6::Core)
+target_link_libraries(audioroll-gui-backend PUBLIC audioroll-core Qt6::Core Qt6::Gui)
+if(APPLE)
+    target_sources(audioroll-gui-backend PRIVATE gui/spatialaudio.mm)
+    set_source_files_properties(gui/spatialaudio.mm PROPERTIES COMPILE_OPTIONS -fobjc-arc)
+    target_link_libraries(audioroll-gui-backend PUBLIC "-framework AVFoundation" "-framework CoreMedia" "-framework AudioToolbox")
+endif()
 
 set_source_files_properties(gui/qml/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 
@@ -43,6 +53,10 @@ qt_add_executable(AudioRoll MACOSX_BUNDLE gui/main.cpp gui/resources/AppIcon.icn
 set_target_properties(AudioRoll PROPERTIES
     OUTPUT_NAME "AudioRoll"
     MACOSX_BUNDLE_BUNDLE_NAME "AudioRoll"
+    MACOSX_BUNDLE_GUI_IDENTIFIER "dev.audioroll.AudioRoll"
+    MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
+    MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}"
+    MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/gui/resources/Info.plist.in"
     MACOSX_BUNDLE_ICON_FILE "AppIcon.icns"
 )
 set_source_files_properties(gui/resources/AppIcon.icns PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
@@ -86,6 +100,7 @@ qt_add_qml_module(AudioRoll
         gui/qml/ExportCard.qml
         gui/qml/Waveform.qml
         gui/qml/ExportScene.qml
+        gui/qml/SpatialStagePanel.qml
         gui/qml/PillButton.qml
         gui/qml/PillComboBox.qml
         gui/qml/ToggleButton.qml
@@ -113,7 +128,6 @@ target_link_libraries(AudioRoll PRIVATE
 )
 
 if(APPLE)
-    enable_language(OBJCXX)
     target_sources(AudioRoll PRIVATE gui/mediakeys.mm gui/mediakeys.hpp)
     set_source_files_properties(gui/mediakeys.mm PROPERTIES COMPILE_OPTIONS -fobjc-arc)
     target_link_libraries(AudioRoll PRIVATE "-framework MediaPlayer")
@@ -151,6 +165,10 @@ if(BUILD_TESTING)
     add_executable(ffmpeg-audio-test tests/ffmpeg_audio.cpp)
     target_link_libraries(ffmpeg-audio-test PRIVATE audioroll-gui-backend)
     add_test(NAME ffmpeg-audio COMMAND ffmpeg-audio-test)
+
+    add_executable(spatial-audio-test tests/spatial_audio.cpp)
+    target_link_libraries(spatial-audio-test PRIVATE audioroll-gui-backend)
+    add_test(NAME spatial-audio COMMAND spatial-audio-test)
 
     add_executable(video-export-test
         tests/video_export.cpp

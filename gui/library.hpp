@@ -36,6 +36,7 @@ struct MediaLibrary {
 };
 
 bool isMidiExtension(const std::filesystem::path& path);
+bool isVideoExtension(const std::filesystem::path& path);
 bool isAudioExtension(const std::filesystem::path& path);
 
 // Opens a folder of audio/MIDI files or a single audio/MIDI file.

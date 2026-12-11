@@ -2,6 +2,7 @@
 
 #include "ffmpeg_audio.hpp"
 #include "library.hpp"
+#include "midi_synth.hpp"
 #include "rollhints.hpp"
 #include "sequence.hpp"
 
@@ -27,6 +28,7 @@ struct LoadedSound {
     std::optional<SampleLoop> loop;
     std::vector<std::string> diagnostics;
     std::optional<SequencePlan> plan; // Standalone MIDI files only.
+    std::vector<MidiStem> midiStems;  // Per-track mono stems for spatial MIDI rendering.
     std::vector<float> peaks;         // Normalised 0..1 envelope, peakBins entries.
     double autoGainDb = 0;            // Signed playback adjustment in dB; see loudness.hpp.
     double clipGain = 1;              // Anti-clipping gain applied at playback & export.
@@ -40,9 +42,10 @@ struct LoadedSound {
 
 constexpr std::size_t peakBins = 1200;
 
-// Loads and decodes an audio file (via FFmpeg) or parses/synthesizes a MIDI file. Throws audioroll::Error.
+// Loads and decodes an audio/video file (via FFmpeg) or parses/synthesizes a MIDI file. Throws audioroll::Error.
 LoadedSound loadSound(const MediaEntry& entry, unsigned channelPair = 0,
-                      std::shared_ptr<const DecodedAudio> cachedDecoded = nullptr);
+                      std::shared_ptr<const DecodedAudio> cachedDecoded = nullptr,
+                      unsigned audioTrack = 0);
 
 std::vector<float> peaksOf(const std::vector<std::int16_t>& stereo);
 
@@ -59,6 +62,12 @@ struct ExportResult {
     std::string summary;
 };
 
+struct SpatialSource;
+struct SpatialSettings;
+
 ExportResult exportWav(const LoadedSound& sound);
+ExportResult exportSpatialWav(const LoadedSound& sound,
+                              const std::vector<SpatialSource>& sources,
+                              const SpatialSettings& settings);
 
 }

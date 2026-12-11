@@ -6,6 +6,7 @@
 #include "midi.hpp"
 #include "midi_synth.hpp"
 #include "path_util.hpp"
+#include "spatialaudio.hpp"
 #include "wav.hpp"
 
 #include <algorithm>
@@ -115,7 +116,7 @@ LoadedSound loadMidiSound(const MediaEntry& entry) {
     }
     const std::vector<std::uint8_t> bytes{std::istreambuf_iterator<char>(input), {}};
     const auto midi = readMidi(bytes);
-    auto synth = synthesizeMidi(midi, 44100);
+    auto synth = synthesizeMidi(midi, 44100, true);
 
     LoadedSound result;
     result.id = entry.id;
@@ -125,6 +126,7 @@ LoadedSound loadMidiSound(const MediaEntry& entry) {
     result.sourceChannels = 2;
     result.channelChoices = {{0, 1}};
     result.pcm = std::move(synth.pcm);
+    result.midiStems = std::move(synth.stems);
     result.clipGain = synth.clipGain;
     result.source = toUtf8(entry.path);
     result.plan = buildStandaloneMidiPlan(midi, result.rate, static_cast<std::uint32_t>(result.pcm.size() / 2));
@@ -139,9 +141,9 @@ LoadedSound loadMidiSound(const MediaEntry& entry) {
 }
 
 LoadedSound loadAudioSound(const MediaEntry& entry, unsigned channelPair,
-                           std::shared_ptr<const DecodedAudio> cachedDecoded) {
+                           std::shared_ptr<const DecodedAudio> cachedDecoded, unsigned audioTrack) {
     auto decoded = cachedDecoded ? std::move(cachedDecoded)
-                                 : std::make_shared<const DecodedAudio>(decodeAudioWithFfmpeg(entry.path));
+                                 : std::make_shared<const DecodedAudio>(decodeAudioWithFfmpeg(entry.path, audioTrack));
     if (decoded->channels == 0 || decoded->rate == 0) {
         throw Error("invalid_audio", 0, "decoded audio has no channels or sample rate");
     }
@@ -284,22 +286,44 @@ RollHints loadRollHints(const fs::path& sidecar, const std::string& sound, std::
 }
 
 LoadedSound loadSound(const MediaEntry& entry, unsigned channelPair,
-                      std::shared_ptr<const DecodedAudio> cachedDecoded) {
+                      std::shared_ptr<const DecodedAudio> cachedDecoded, unsigned audioTrack) {
     if (entry.kind == MediaKind::Midi) return loadMidiSound(entry);
-    return loadAudioSound(entry, channelPair, std::move(cachedDecoded));
+    return loadAudioSound(entry, channelPair, std::move(cachedDecoded), audioTrack);
+}
+
+namespace {
+
+ExportResult finishWavExport(unsigned rate, std::optional<SampleLoop> loop, std::vector<std::int16_t> pcm,
+                             const std::string& suffix = {}) {
+    const double gain = preventClipping(pcm);
+    ExportResult result;
+    result.bytes = encodePcmWav(rate, 2, pcm, loop);
+    if (gain != 1.0) result.notes.push_back(exportClipNote(gain));
+    result.summary = std::to_string(pcm.size() / 2) + " frames at " + std::to_string(rate) + " Hz, 2 ch" + suffix;
+    return result;
+}
+
 }
 
 ExportResult exportWav(const LoadedSound& sound) {
     if (sound.pcm.empty() || sound.rate == 0) {
         throw Error("invalid_audio", 0, "there is no audio to export");
     }
-    std::vector<std::int16_t> pcm = sound.pcm;
-    const double gain = preventClipping(pcm);
-    ExportResult result;
-    result.bytes = encodePcmWav(sound.rate, 2, pcm, sound.loop);
-    if (gain != 1.0) result.notes.push_back(exportClipNote(gain));
-    result.summary = std::to_string(pcm.size() / 2) + " frames at " + std::to_string(sound.rate) + " Hz, 2 ch";
-    return result;
+    return finishWavExport(sound.rate, sound.loop, sound.pcm);
+}
+
+ExportResult exportSpatialWav(const LoadedSound& sound,
+                              const std::vector<SpatialSource>& sources,
+                              const SpatialSettings& settings) {
+    if (sound.rate == 0 || sources.empty()) {
+        throw Error("invalid_audio", 0, "there is no spatial audio to export");
+    }
+    std::vector<std::int16_t> stereo;
+    QString error;
+    if (!SpatialAudioEngine::renderOffline(sound, sources, settings, sound.clipGain, stereo, error)) {
+        throw Error("spatial_export_failed", 0, error.toUtf8().constData());
+    }
+    return finishWavExport(sound.rate, sound.loop, std::move(stereo), " (spatial binaural)");
 }
 
 }

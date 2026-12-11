@@ -95,6 +95,15 @@ Studio::Studio(QObject* parent) : QObject(parent), filter_() {
     }
     newTracker_ = QSettings().value("StreamStage/newTracker", false).toBool();
     autoVolume_ = QSettings().value("Playback/autoVolume", true).toBool();
+    {
+        const QSettings settings;
+        spatialEnabled_ = spatialSupported() && settings.value("SpatialAudio/enabled", false).toBool();
+        spatialSettings_.preset = SpatialPreset(std::clamp(settings.value("SpatialAudio/preset", 0).toInt(), 0, 2));
+        spatialSettings_.room = SpatialRoom(std::clamp(settings.value("SpatialAudio/room", 1).toInt(), 0, 3));
+        spatialSettings_.spread = std::clamp(settings.value("SpatialAudio/spread", 1.0).toDouble(), 0.2, 2.0);
+        spatialSettings_.headTracking =
+            spatialHeadTrackingSupported() && settings.value("SpatialAudio/headTracking", false).toBool();
+    }
     filter_.setSourceModel(&sourceModel_);
     ticker_.setInterval(16);
     ticker_.setTimerType(Qt::PreciseTimer);
@@ -159,6 +168,15 @@ QStringList Studio::channelPairs() const {
     return labels;
 }
 
+QStringList Studio::audioTracks() const {
+    QStringList labels;
+    if (!current_ || !current_->decoded) return labels;
+    for (const auto& track : current_->decoded->tracks) {
+        labels.push_back(QString::fromStdString(track.label));
+    }
+    return labels;
+}
+
 QVariantList Studio::peaks() const {
     QVariantList list;
     if (current_) {
@@ -212,6 +230,10 @@ void Studio::clearCurrent() {
     teardownAudio();
     dropSpectrogram();
     current_.reset();
+    if (!spatialSources_.empty()) {
+        spatialSources_.clear();
+        emit spatialSourcesChanged();
+    }
     watchRollHints();
     currentName_.clear();
     currentSet_.clear();
@@ -328,7 +350,7 @@ void Studio::selectSound(int id) {
     clearCurrent();
     currentName_ = QString::fromStdString(entry.name);
     currentSet_ = QString::fromStdString(entry.group);
-    loadAsync(entry, 0, false);
+    loadAsync(entry, 0, false, false);
     emit currentChanged();
 }
 
@@ -345,7 +367,18 @@ void Studio::selectChannelPair(int pair) {
     }
     const auto& entries = library_->scenes[std::size_t(scene_)].entries;
     if (current_->id < 0 || std::size_t(current_->id) >= entries.size()) return;
-    loadAsync(entries[std::size_t(current_->id)], unsigned(pair), true, current_->decoded);
+    loadAsync(entries[std::size_t(current_->id)], unsigned(pair), true, false, current_->decoded,
+              unsigned(audioTrack()));
+}
+
+void Studio::selectAudioTrack(int track) {
+    if (busy() || !current_ || current_->kind != MediaKind::Audio || !current_->decoded || track < 0 ||
+        static_cast<std::size_t>(track) >= current_->decoded->tracks.size() || track == audioTrack()) {
+        return;
+    }
+    const auto& entries = library_->scenes[std::size_t(scene_)].entries;
+    if (current_->id < 0 || std::size_t(current_->id) >= entries.size()) return;
+    loadAsync(entries[std::size_t(current_->id)], 0, true, true, nullptr, unsigned(track));
 }
 
 void Studio::cancelRetrack() {
@@ -586,41 +619,55 @@ void Studio::retrackAsync() {
     }));
 }
 
-void Studio::loadAsync(const MediaEntry& entry, unsigned pair, bool switchingPair,
-                       std::shared_ptr<const DecodedAudio> cachedDecoded) {
+void Studio::loadAsync(const MediaEntry& entry, unsigned pair, bool switchingStream, bool switchingTrack,
+                       std::shared_ptr<const DecodedAudio> cachedDecoded, unsigned audioTrack) {
     const auto token = ++loadToken_;
-    setBusy(+1, switchingPair ? tr("Switching channels…") : tr("Loading %1…").arg(currentName_));
+    const QString label = switchingTrack ? tr("Extracting audio track…")
+                          : switchingStream ? tr("Switching channels…")
+                          : (isVideoExtension(entry.path) ? tr("Extracting audio from %1…").arg(currentName_)
+                                                           : tr("Loading %1…").arg(currentName_));
+    setBusy(+1, label);
     auto* watcher = new QFutureWatcher<LoadOutcome>(this);
-    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, token, switchingPair] {
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, token, switchingStream, switchingTrack] {
         const auto outcome = watcher->result();
         watcher->deleteLater();
         setBusy(-1);
-        finishLoad(outcome, token, switchingPair);
+        finishLoad(outcome, token, switchingStream, switchingTrack);
     });
-    watcher->setFuture(QtConcurrent::run([entry, pair, cachedDecoded]() -> LoadOutcome {
+    watcher->setFuture(QtConcurrent::run([entry, pair, cachedDecoded, audioTrack]() -> LoadOutcome {
         try {
-            return {std::make_shared<LoadedSound>(loadSound(entry, pair, cachedDecoded)), {}};
+            return {std::make_shared<LoadedSound>(loadSound(entry, pair, cachedDecoded, audioTrack)), {}};
         } catch (const std::exception& error) {
             return {nullptr, describe(error)};
         }
     }));
 }
 
-void Studio::finishLoad(const LoadOutcome& outcome, std::uint64_t token, bool switchingPair) {
+void Studio::finishLoad(const LoadOutcome& outcome, std::uint64_t token, bool switchingStream, bool switchingTrack) {
     if (token != loadToken_) return;
-    if (switchingPair) {
+    if (switchingStream) {
         if (outcome.sound) {
             const auto seconds = position();
             const auto resume = playing_;
             current_ = outcome.sound;
+            spatialSources_ = buildSpatialSources(*current_, spatialSettings_.preset);
+            emit spatialSourcesChanged();
             analyzeAsync();
             watchRollHints();
             startAudio();
             seek(seconds);
             if (resume) play();
-            if (!resume || playing_) report(tr("Listening to channels %1").arg(channelPairs().at(channelPair())));
+            if (!resume || playing_) {
+                if (switchingTrack && !audioTracks().isEmpty()) {
+                    report(tr("Listening to %1").arg(audioTracks().at(audioTrack())));
+                } else {
+                    report(tr("Listening to channels %1").arg(channelPairs().at(channelPair())));
+                }
+            }
         } else {
-            report(tr("Could not switch channels: %1").arg(outcome.error), true);
+            report(switchingTrack ? tr("Could not extract audio track: %1").arg(outcome.error)
+                                  : tr("Could not switch channels: %1").arg(outcome.error),
+                   true);
         }
         emit currentChanged();
         return;
@@ -633,6 +680,8 @@ void Studio::finishLoad(const LoadOutcome& outcome, std::uint64_t token, bool sw
         return;
     }
     current_ = outcome.sound;
+    spatialSources_ = buildSpatialSources(*current_, spatialSettings_.preset);
+    emit spatialSourcesChanged();
     analyzeAsync();
     setRepeat(hasLoop());
     const auto notice = [this](const std::string& line) {
@@ -655,6 +704,19 @@ void Studio::finishLoad(const LoadOutcome& outcome, std::uint64_t token, bool sw
 void Studio::startAudio() {
     teardownAudio();
     if (!current_ || current_->pcm.empty()) return;
+    if (usingSpatial()) {
+        if (spatialSources_.empty()) spatialSources_ = buildSpatialSources(*current_, spatialSettings_.preset);
+        auto engine = std::make_unique<SpatialAudioEngine>();
+        engine->setRepeat(repeat_);
+        engine->setGain(playbackGain());
+        engine->setVolume(volume_);
+        QString error;
+        if (engine->prepare(current_, spatialSources_, spatialSettings_, error)) {
+            spatial_ = std::move(engine);
+            return;
+        }
+        report(tr("Spatial audio failed (%1); using stereo playback").arg(error), true);
+    }
     const auto output = QMediaDevices::defaultAudioOutput();
     if (output.isNull()) return;
     device_ = std::make_unique<PcmDevice>(
@@ -685,6 +747,9 @@ bool Studio::startSink() {
 
 void Studio::playbackFailed() {
     ticker_.stop();
+    if (spatial_) {
+        spatial_->stop();
+    }
     if (sink_) sink_->reset();
     if (device_) device_->seek(0);
     resetClock();
@@ -698,6 +763,10 @@ void Studio::playbackFailed() {
 
 void Studio::teardownAudio() {
     ticker_.stop();
+    if (spatial_) {
+        spatial_->stop();
+        spatial_.reset();
+    }
     if (sink_) sink_->reset();
     sink_.reset();
     device_.reset();
@@ -708,7 +777,9 @@ void Studio::teardownAudio() {
 }
 
 double Studio::audiblePosition() const {
-    if (!device_ || !current_ || !current_->rate) return 0;
+    if (!current_ || !current_->rate) return 0;
+    if (spatial_) return spatial_->audibleFrame() / current_->rate;
+    if (!device_) return 0;
     const auto buffered = playing_ && sink_ ? std::max<qsizetype>(0, sink_->bufferSize() - sink_->bytesFree()) / 4 : 0;
     return device_->audibleFrame(std::uint64_t(buffered)) / current_->rate;
 }
@@ -735,6 +806,19 @@ double Studio::position() const {
 }
 
 void Studio::play() {
+    if (spatial_) {
+        if (playing_) return;
+        if (spatial_->position() >= spatial_->frames()) spatial_->seek(0);
+        if (!spatial_->start()) {
+            playbackFailed();
+            return;
+        }
+        playing_ = true;
+        resetClock();
+        ticker_.start();
+        emit playingChanged();
+        return;
+    }
     if (!device_ || !sink_) {
         if (current_) report(tr("No audio output device is available"), true);
         return;
@@ -750,6 +834,17 @@ void Studio::play() {
 
 void Studio::pause() {
     if (!playing_) return;
+    if (spatial_) {
+        const auto frame = std::uint64_t(position() * current_->rate);
+        spatial_->pause();
+        spatial_->seek(frame);
+        playing_ = false;
+        resetClock();
+        ticker_.stop();
+        emit playingChanged();
+        emit positionChanged();
+        return;
+    }
     const auto frame = std::uint64_t(position() * current_->rate);
     sink_->reset();
     device_->seek(frame);
@@ -762,16 +857,31 @@ void Studio::pause() {
 
 void Studio::stop() {
     pause();
-    if (device_) device_->seek(0);
+    if (spatial_) spatial_->seek(0);
+    else if (device_) device_->seek(0);
     emit positionChanged();
 }
 
 void Studio::togglePlay() { playing() ? pause() : play(); }
 
 void Studio::seek(double seconds) {
-    if (!device_ || !current_) return;
+    if (!current_ || (!device_ && !spatial_)) return;
     const auto frame = std::uint64_t(std::clamp(seconds, 0.0, duration()) * current_->rate);
     const bool resume = playing_;
+    if (spatial_) {
+        if (resume) {
+            spatial_->pause();
+            playing_ = false;
+        }
+        spatial_->seek(frame);
+        resetClock();
+        if (resume) {
+            if (spatial_->start()) playing_ = true;
+            else emit playingChanged();
+        }
+        emit positionChanged();
+        return;
+    }
     if (resume) {
         sink_->reset();
         playing_ = false;
@@ -788,6 +898,7 @@ void Studio::seek(double seconds) {
 void Studio::setRepeat(bool repeat) {
     if (repeat == repeat_) return;
     repeat_ = repeat;
+    if (spatial_) spatial_->setRepeat(repeat);
     if (device_) device_->setRepeat(repeat);
     emit repeatChanged();
 }
@@ -801,7 +912,9 @@ void Studio::setAutoVolume(bool enabled) {
     if (enabled == autoVolume_) return;
     autoVolume_ = enabled;
     QSettings().setValue("Playback/autoVolume", enabled);
-    if (device_) device_->setGain(playbackGain());
+    const auto gain = playbackGain();
+    if (spatial_) spatial_->setGain(gain);
+    if (device_) device_->setGain(gain);
     emit autoVolumeChanged();
 }
 
@@ -809,6 +922,7 @@ void Studio::setVolume(double volume) {
     volume = std::clamp(volume, 0.0, 1.0);
     if (volume == volume_) return;
     volume_ = volume;
+    if (spatial_) spatial_->setVolume(volume);
     if (sink_) sink_->setVolume(float(volume));
     emit volumeChanged();
 }
@@ -816,6 +930,12 @@ void Studio::setVolume(double volume) {
 void Studio::tick() {
     if (audioTrace_ && playing_ && sink_ && device_)
         audioTrace_->record(*sink_, *device_, sink_->state(), false);
+    if (playing_ && spatial_ && spatial_->atEnd()) {
+        spatial_->stop();
+        playing_ = false;
+        ticker_.stop();
+        emit playingChanged();
+    }
     if (playing_ && device_ && sink_ && sink_->state() == QAudio::IdleState && device_->atEnd()) {
         sink_->stop();
         device_->seek(0);
@@ -824,6 +944,117 @@ void Studio::tick() {
         emit playingChanged();
     }
     emit positionChanged();
+}
+
+QVariantList Studio::spatialSources() const {
+    QVariantList list;
+    list.reserve(static_cast<int>(spatialSources_.size()));
+    for (int i = 0; i < static_cast<int>(spatialSources_.size()); ++i) {
+        const auto& src = spatialSources_[static_cast<std::size_t>(i)];
+        list.push_back(QVariantMap{
+            {"index", i},
+            {"id", int(src.id)},
+            {"name", src.name},
+            {"color", src.color},
+            {"percussion", src.percussion},
+            {"muted", src.muted},
+            {"azimuth", src.position.azimuthDeg},
+            {"elevation", src.position.elevationDeg},
+            {"distance", src.position.distance},
+        });
+    }
+    return list;
+}
+
+void Studio::setSpatialEnabled(bool enabled) {
+    if (!spatialSupported()) enabled = false;
+    if (enabled == spatialEnabled_) return;
+    spatialEnabled_ = enabled;
+    QSettings().setValue("SpatialAudio/enabled", enabled);
+    emit spatialChanged();
+    if (current_) {
+        const auto seconds = position();
+        const auto resume = playing_;
+        startAudio();
+        seek(seconds);
+        if (resume) play();
+    }
+}
+
+void Studio::setSpatialPreset(int preset) {
+    preset = std::clamp(preset, 0, 2);
+    const auto next = SpatialPreset(preset);
+    if (next == spatialSettings_.preset) return;
+    spatialSettings_.preset = next;
+    QSettings().setValue("SpatialAudio/preset", preset);
+    if (current_ && !spatialSources_.empty()) {
+        applySpatialPreset(spatialSources_, current_->kind, next);
+        if (spatial_) {
+            for (int i = 0; i < static_cast<int>(spatialSources_.size()); ++i) {
+                spatial_->updateSourcePosition(i, spatialSources_[static_cast<std::size_t>(i)].position);
+            }
+        }
+        emit spatialSourcesChanged();
+    }
+    emit spatialChanged();
+}
+
+void Studio::setSpatialRoom(int room) {
+    room = std::clamp(room, 0, 3);
+    const auto next = SpatialRoom(room);
+    if (next == spatialSettings_.room) return;
+    spatialSettings_.room = next;
+    QSettings().setValue("SpatialAudio/room", room);
+    if (spatial_) spatial_->updateSettings(spatialSettings_);
+    emit spatialChanged();
+}
+
+void Studio::setSpatialSpread(double spread) {
+    spread = std::clamp(spread, 0.2, 2.0);
+    if (std::abs(spread - spatialSettings_.spread) < 1e-6) return;
+    spatialSettings_.spread = spread;
+    QSettings().setValue("SpatialAudio/spread", spread);
+    if (spatial_) spatial_->updateSettings(spatialSettings_);
+    emit spatialChanged();
+}
+
+void Studio::setSpatialHeadTracking(bool enabled) {
+    if (!spatialHeadTrackingSupported()) enabled = false;
+    if (enabled == spatialSettings_.headTracking) return;
+    spatialSettings_.headTracking = enabled;
+    QSettings().setValue("SpatialAudio/headTracking", enabled);
+    if (spatial_) spatial_->updateSettings(spatialSettings_);
+    emit spatialChanged();
+}
+
+void Studio::setSpatialSourcePosition(int index, double azimuth, double elevation, double distance) {
+    if (index < 0 || static_cast<std::size_t>(index) >= spatialSources_.size()) return;
+    auto& pos = spatialSources_[static_cast<std::size_t>(index)].position;
+    pos.azimuthDeg = std::clamp(azimuth, -180.0, 180.0);
+    pos.elevationDeg = std::clamp(elevation, -45.0, 60.0);
+    pos.distance = std::clamp(distance, 0.5, 4.5);
+    if (spatial_) spatial_->updateSourcePosition(index, pos);
+    emit spatialSourcesChanged();
+}
+
+void Studio::setSpatialSourceMuted(int index, bool muted) {
+    if (index < 0 || static_cast<std::size_t>(index) >= spatialSources_.size()) return;
+    spatialSources_[static_cast<std::size_t>(index)].muted = muted;
+    if (spatial_) spatial_->updateSourceMuted(index, muted);
+    emit spatialSourcesChanged();
+}
+
+void Studio::resetSpatialPositions() {
+    if (!current_ || spatialSources_.empty()) return;
+    applySpatialPreset(spatialSources_, current_->kind, spatialSettings_.preset);
+    if (spatial_) {
+        for (int i = 0; i < static_cast<int>(spatialSources_.size()); ++i) {
+            spatialSources_[static_cast<std::size_t>(i)].muted = false;
+            spatial_->updateSourcePosition(i, spatialSources_[static_cast<std::size_t>(i)].position);
+            spatial_->updateSourceMuted(i, false);
+        }
+    }
+    emit spatialSourcesChanged();
 }
 
 QColor Studio::trackColor(int track) const { return gui::trackColor(unsigned(track)); }
@@ -887,6 +1118,13 @@ void Studio::runExport(const QString& label, const QUrl& target, std::function<E
 void Studio::renderWav(const QUrl& target) {
     if (!current_) return;
     const auto sound = current_;
+    if (usingSpatial() && !spatialSources_.empty()) {
+        const auto sources = spatialSources_;
+        const auto settings = spatialSettings_;
+        runExport(tr("Rendering spatial WAV"), target,
+                  [sound, sources, settings] { return exportSpatialWav(*sound, sources, settings); });
+        return;
+    }
     runExport(tr("Rendering WAV"), target, [sound] { return exportWav(*sound); });
 }
 

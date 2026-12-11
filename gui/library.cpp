@@ -18,12 +18,19 @@ std::string lowerExtension(const fs::path& path) {
     return ext;
 }
 
+const std::set<std::string>& videoExtensions() {
+    static const std::set<std::string> exts{
+        ".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi", ".ts", ".mts", ".m2ts",
+        ".mpg", ".mpeg", ".wmv", ".flv", ".ogv", ".3gp", ".3g2",
+    };
+    return exts;
+}
+
 const std::set<std::string>& audioExtensions() {
     static const std::set<std::string> exts{
         ".wav",  ".wave", ".mp3",  ".flac", ".ogg", ".oga", ".opus", ".m4a",  ".aac",
         ".aiff", ".aif",  ".aifc", ".wma",  ".wv",  ".mka", ".caf",  ".ac3",  ".dts",
-        ".mp2",  ".mpc",  ".ape",  ".tta",  ".dsf", ".dff", ".webm", ".mp4",  ".mov",
-        ".mkv",  ".spx",  ".au",   ".snd",
+        ".mp2",  ".mpc",  ".ape",  ".tta",  ".dsf", ".dff", ".spx",  ".au",   ".snd",
     };
     return exts;
 }
@@ -48,8 +55,13 @@ bool isMidiExtension(const fs::path& path) {
     return ext == ".mid" || ext == ".midi";
 }
 
+bool isVideoExtension(const fs::path& path) {
+    return videoExtensions().count(lowerExtension(path)) > 0;
+}
+
 bool isAudioExtension(const fs::path& path) {
-    return audioExtensions().count(lowerExtension(path)) > 0;
+    const auto ext = lowerExtension(path);
+    return audioExtensions().count(ext) > 0 || videoExtensions().count(ext) > 0;
 }
 
 MediaLibrary openLibrary(const fs::path& path) {

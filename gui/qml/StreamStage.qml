@@ -71,6 +71,24 @@ ColumnLayout {
                 tip: qsTr("Pair an external .mid or .midi file with this audio track for synchronized piano roll display and video export.")
             }
             Row {
+                visible: root.studio.audioTracks.length > 1
+                spacing: 6
+                UiText {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: qsTr("Audio track")
+                }
+                PillComboBox {
+                    model: root.studio.audioTracks
+                    currentIndex: root.studio.audioTrack
+                    enabled: !root.studio.busy
+                    Accessible.name: qsTr("Audio track")
+                    onActivated: index => {
+                        root.studio.selectAudioTrack(index)
+                        currentIndex = Qt.binding(() => root.studio.audioTrack)
+                    }
+                }
+            }
+            Row {
                 visible: root.studio.channelPairs.length > 1
                 spacing: 6
                 UiText {
@@ -80,8 +98,10 @@ ColumnLayout {
                 PillComboBox {
                     model: root.studio.channelPairs
                     currentIndex: root.studio.channelPair
-                    enabled: !root.studio.busy
+                    enabled: !root.studio.busy && !(root.studio.spatialSupported && root.studio.spatialEnabled)
                     Accessible.name: qsTr("Playback channels")
+                    ToolTip.visible: hovered && root.studio.spatialSupported && root.studio.spatialEnabled
+                    ToolTip.text: qsTr("Spatial audio renders all %1 channels at once.").arg(root.studio.sourceChannels)
                     onActivated: index => {
                         root.studio.selectChannelPair(index)
                         currentIndex = Qt.binding(() => root.studio.channelPair)

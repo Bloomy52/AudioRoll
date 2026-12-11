@@ -3,6 +3,7 @@
 #include "jobs.hpp"
 #include "pcmdevice.hpp"
 #include "soundmodel.hpp"
+#include "spatialaudio.hpp"
 #include "spectrogram.hpp"
 
 #include <QColor>
@@ -58,6 +59,8 @@ class Studio : public QObject {
     Q_PROPERTY(int sourceChannels READ sourceChannels NOTIFY currentChanged)
     Q_PROPERTY(QStringList channelPairs READ channelPairs NOTIFY currentChanged)
     Q_PROPERTY(int channelPair READ channelPair NOTIFY currentChanged)
+    Q_PROPERTY(QStringList audioTracks READ audioTracks NOTIFY currentChanged)
+    Q_PROPERTY(int audioTrack READ audioTrack NOTIFY currentChanged)
     Q_PROPERTY(QVariantList peaks READ peaks NOTIFY currentChanged)
 
     Q_PROPERTY(bool analysing READ analysing NOTIFY spectrogramChanged)
@@ -90,6 +93,15 @@ class Studio : public QObject {
     Q_PROPERTY(bool hasHardwareVideoEncoder READ hasHardwareVideoEncoder NOTIFY videoChanged)
     Q_PROPERTY(bool canPlay READ canPlay NOTIFY currentChanged)
     Q_PROPERTY(bool canRenderWav READ canRenderWav NOTIFY currentChanged)
+
+    Q_PROPERTY(bool spatialSupported READ spatialSupported CONSTANT)
+    Q_PROPERTY(bool spatialEnabled READ spatialEnabled WRITE setSpatialEnabled NOTIFY spatialChanged)
+    Q_PROPERTY(int spatialPreset READ spatialPreset WRITE setSpatialPreset NOTIFY spatialChanged)
+    Q_PROPERTY(int spatialRoom READ spatialRoom WRITE setSpatialRoom NOTIFY spatialChanged)
+    Q_PROPERTY(double spatialSpread READ spatialSpread WRITE setSpatialSpread NOTIFY spatialChanged)
+    Q_PROPERTY(bool spatialHeadTracking READ spatialHeadTracking WRITE setSpatialHeadTracking NOTIFY spatialChanged)
+    Q_PROPERTY(bool spatialHeadTrackingSupported READ spatialHeadTrackingSupported CONSTANT)
+    Q_PROPERTY(QVariantList spatialSources READ spatialSources NOTIFY spatialSourcesChanged)
 
 public:
     explicit Studio(QObject* parent = nullptr);
@@ -124,6 +136,8 @@ public:
     int sourceChannels() const { return current_ ? int(current_->sourceChannels) : 0; }
     QStringList channelPairs() const;
     int channelPair() const { return current_ ? int(current_->channelPair) : 0; }
+    QStringList audioTracks() const;
+    int audioTrack() const { return current_ && current_->decoded ? int(current_->decoded->trackIndex) : 0; }
     QVariantList peaks() const;
 
     bool analysing() const { return analysing_; }
@@ -172,6 +186,27 @@ public:
 
     std::shared_ptr<const LoadedSound> sound() const { return current_; }
 
+    bool spatialSupported() const { return SpatialAudioEngine::isSupported(); }
+    bool spatialEnabled() const { return spatialEnabled_; }
+    bool usingSpatial() const { return spatialSupported() && spatialEnabled_; }
+    void setSpatialEnabled(bool enabled);
+    int spatialPreset() const { return int(spatialSettings_.preset); }
+    void setSpatialPreset(int preset);
+    int spatialRoom() const { return int(spatialSettings_.room); }
+    void setSpatialRoom(int room);
+    double spatialSpread() const { return spatialSettings_.spread; }
+    void setSpatialSpread(double spread);
+    bool spatialHeadTracking() const { return spatialSettings_.headTracking; }
+    void setSpatialHeadTracking(bool enabled);
+    bool spatialHeadTrackingSupported() const { return SpatialAudioEngine::isHeadTrackingSupported(); }
+    QVariantList spatialSources() const;
+    const SpatialSettings& spatialSettings() const { return spatialSettings_; }
+    const std::vector<SpatialSource>& spatialSourceList() const { return spatialSources_; }
+
+    Q_INVOKABLE void setSpatialSourcePosition(int index, double azimuth, double elevation, double distance);
+    Q_INVOKABLE void setSpatialSourceMuted(int index, bool muted);
+    Q_INVOKABLE void resetSpatialPositions();
+
     // Open an audio file, a MIDI file, or a folder of them.
     Q_INVOKABLE void openPath(const QUrl& url);
     // Attach an external MIDI file as a synced roll overlay for the currently loaded audio file.
@@ -179,6 +214,7 @@ public:
     Q_INVOKABLE void selectSound(int id);
     Q_INVOKABLE void selectEntry(int scene, int id);
     Q_INVOKABLE void selectChannelPair(int pair);
+    Q_INVOKABLE void selectAudioTrack(int track);
 
     Q_INVOKABLE void togglePlay();
     Q_INVOKABLE void play();
@@ -216,6 +252,8 @@ signals:
     void newTrackerChanged();
     void rollSourceChanged();
     void videoChanged();
+    void spatialChanged();
+    void spatialSourcesChanged();
 
 private:
     struct LoadOutcome {
@@ -231,9 +269,9 @@ private:
     void report(const QString& message, bool error = false);
     void setBusy(int delta, const QString& text = {});
     void clearCurrent();
-    void loadAsync(const MediaEntry& entry, unsigned pair, bool switchingPair,
-                   std::shared_ptr<const DecodedAudio> cachedDecoded = nullptr);
-    void finishLoad(const LoadOutcome& outcome, std::uint64_t token, bool switchingPair);
+    void loadAsync(const MediaEntry& entry, unsigned pair, bool switchingStream, bool switchingTrack,
+                   std::shared_ptr<const DecodedAudio> cachedDecoded = nullptr, unsigned audioTrack = 0);
+    void finishLoad(const LoadOutcome& outcome, std::uint64_t token, bool switchingStream, bool switchingTrack);
     void runExport(const QString& label, const QUrl& target, std::function<ExportResult()> job);
 
     void analyzeAsync();
@@ -303,6 +341,10 @@ private:
     bool autoVolume_ = true;
     std::unique_ptr<PcmDevice> device_;
     std::unique_ptr<QAudioSink> sink_;
+    bool spatialEnabled_ = false;
+    SpatialSettings spatialSettings_;
+    std::vector<SpatialSource> spatialSources_;
+    std::unique_ptr<SpatialAudioEngine> spatial_;
     struct AudioTrace;
     std::unique_ptr<AudioTrace> audioTrace_;
     QTimer ticker_;

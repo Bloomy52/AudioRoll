@@ -80,9 +80,10 @@ Flickable {
             Layout.fillWidth: true
             title: "Export video"
             emphasised: true
-            blurb: root.studio.currentKind === "midi" || root.studio.usingMidi
+            blurb: (root.studio.currentKind === "midi" || root.studio.usingMidi
                 ? "Film the falling piano roll with the audio track using FFmpeg."
-                : "Film the spectrum roll falling to the music using FFmpeg."
+                : "Film the spectrum roll falling to the music using FFmpeg.")
+                + (root.studio.spatialSupported && root.studio.spatialEnabled ? " Spatial 3D audio is active." : "")
             lockedText: !root.studio.hasVideoEncoder
                 ? "Video is encoded by ffmpeg, which was not found. Install it (brew install ffmpeg, or winget install ffmpeg) and reopen the app."
                 : root.studio.analysing ? "Wait for the audio analysis to finish."
@@ -175,9 +176,11 @@ Flickable {
         ExportCard {
             Layout.fillWidth: true
             title: "Render WAV"
-            blurb: root.studio.currentKind === "midi"
-                ? "Render the synthesized MIDI track to a stereo 16-bit WAV."
-                : "Export stereo 16-bit WAV at the source sample rate, preserving any loop markers."
+            blurb: root.studio.spatialSupported && root.studio.spatialEnabled
+                ? "Render spatial binaural 3D audio to a stereo 16-bit WAV."
+                : (root.studio.currentKind === "midi"
+                    ? "Render the synthesized MIDI track to a stereo 16-bit WAV."
+                    : "Export stereo 16-bit WAV at the source sample rate, preserving any loop markers.")
             lockedText: "Select an audio or MIDI file first."
             unlocked: root.studio.canRenderWav && !root.studio.busy
             actionText: "Render WAV…"

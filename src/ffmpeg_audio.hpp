@@ -12,6 +12,16 @@
 
 namespace audioroll {
 
+struct AudioTrackInfo {
+    unsigned index = 0; // 0-based index among audio streams (`0:a:<index>`).
+    unsigned channels = 0;
+    unsigned rate = 0;
+    std::string codec;
+    std::string language;
+    std::string title;
+    std::string label;
+};
+
 struct DecodedAudio {
     unsigned rate = 0;
     unsigned channels = 0;
@@ -19,15 +29,20 @@ struct DecodedAudio {
     std::vector<std::int16_t> pcm; // Interleaved across `channels` channels.
     std::optional<SampleLoop> loop;
     std::string formatSummary;
+    unsigned trackIndex = 0;
+    std::vector<AudioTrackInfo> tracks;
 };
 
 // Locates external ffmpeg / ffprobe executables without linking FFmpeg libraries.
 QString findFfmpegExecutable();
 QString findFfprobeExecutable();
 
-// Decodes the primary audio stream of any compatible file to interleaved PCM16 using external ffmpeg.
-// Throws audioroll::Error on missing executable, unsupported input, or decode failure.
-DecodedAudio decodeAudioWithFfmpeg(const std::filesystem::path& path);
+// Lists the audio streams in an audio or video container using external ffprobe.
+std::vector<AudioTrackInfo> probeAudioTracks(const std::filesystem::path& path);
+
+// Decodes audio stream `audioTrack` (`0:a:<audioTrack>`) from any compatible audio or video file to interleaved PCM16.
+// Throws audioroll::Error on missing executable, unsupported input, missing audio track, or decode failure.
+DecodedAudio decodeAudioWithFfmpeg(const std::filesystem::path& path, unsigned audioTrack = 0);
 
 // Extracts stereo (or duplicated mono) samples for `channelSelection` (1 or 2 channel indices) from `decoded`.
 std::vector<std::int16_t> extractStereoChannels(const DecodedAudio& decoded,
