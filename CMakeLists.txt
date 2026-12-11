@@ -8,6 +8,8 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 find_package(Qt6 6.8 REQUIRED COMPONENTS Quick QuickControls2 Multimedia Concurrent ShaderTools GuiPrivate)
 qt_standard_project_setup(REQUIRES 6.8)
 
+include(cmake/AudioRollOut.cmake)
+
 add_library(audioroll-core STATIC
     src/midi.cpp
     src/midi_synth.cpp
@@ -37,10 +39,27 @@ target_link_libraries(audioroll-gui-backend PUBLIC audioroll-core Qt6::Core)
 
 set_source_files_properties(gui/qml/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 
-qt_add_executable(AudioRoll MACOSX_BUNDLE gui/main.cpp)
+qt_add_executable(AudioRoll MACOSX_BUNDLE gui/main.cpp gui/resources/AppIcon.icns)
 set_target_properties(AudioRoll PROPERTIES
     OUTPUT_NAME "AudioRoll"
     MACOSX_BUNDLE_BUNDLE_NAME "AudioRoll"
+    MACOSX_BUNDLE_ICON_FILE "AppIcon.icns"
+)
+set_source_files_properties(gui/resources/AppIcon.icns PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+if(WIN32)
+    target_sources(AudioRoll PRIVATE gui/resources/audioroll.rc)
+    set_source_files_properties(gui/resources/audioroll.rc PROPERTIES OBJECT_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/gui/resources/audioroll.ico)
+endif()
+qt_add_resources(AudioRoll "app-icon" PREFIX "/" BASE gui/resources FILES gui/resources/audioroll-icon.png)
+qt_add_resources(AudioRoll "app-fonts" PREFIX "/" BASE gui/resources FILES
+    gui/resources/fonts/Figtree-Regular.ttf
+    gui/resources/fonts/Figtree-Medium.ttf
+    gui/resources/fonts/Figtree-SemiBold.ttf
+    gui/resources/fonts/Figtree-Bold.ttf
+    gui/resources/fonts/BricolageGrotesque-SemiBold.ttf
+    gui/resources/fonts/BricolageGrotesque-Bold.ttf
+    gui/resources/fonts/OFL-Figtree.txt
+    gui/resources/fonts/OFL-BricolageGrotesque.txt
 )
 
 qt_add_qml_module(AudioRoll
@@ -69,7 +88,8 @@ qt_add_qml_module(AudioRoll
         gui/qml/ExportScene.qml
         gui/qml/PillButton.qml
         gui/qml/PillComboBox.qml
-        gui/qml/Chip.qml
+        gui/qml/ToggleButton.qml
+        gui/qml/UiText.qml
         gui/qml/Icon.qml
 )
 
@@ -98,6 +118,9 @@ if(APPLE)
     set_source_files_properties(gui/mediakeys.mm PROPERTIES COMPILE_OPTIONS -fobjc-arc)
     target_link_libraries(AudioRoll PRIVATE "-framework MediaPlayer")
 endif()
+
+audioroll_copy_to_out(AudioRoll)
+audioroll_add_package_target()
 
 include(CTest)
 if(BUILD_TESTING)

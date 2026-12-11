@@ -5,14 +5,13 @@ import AudioRoll
 Item {
     id: root
     property string text
-    property string glyph
     property bool primary: false
     property string tip
     signal clicked
 
-    implicitWidth: content.implicitWidth + 32
-    implicitHeight: 38
-    opacity: enabled ? 1 : 0.38
+    implicitWidth: label.implicitWidth + 28
+    implicitHeight: 34
+    opacity: enabled ? 1 : 0.45
     activeFocusOnTab: true
     Accessible.role: Accessible.Button
     Accessible.name: text
@@ -23,43 +22,24 @@ Item {
 
     Rectangle {
         anchors.fill: parent
-        radius: height / 2
-        color: mouse.containsMouse && root.enabled ? Theme.panelHi : Theme.panel
-        border.color: root.activeFocus ? Theme.cyan : mouse.containsMouse && root.enabled ? Theme.violet : Theme.stroke
-        border.width: root.activeFocus ? 2 : 1
-        visible: !root.primary
-        Behavior on border.color { ColorAnimation { duration: 120 } }
-    }
-    Rectangle {
-        anchors.fill: parent
-        radius: height / 2
-        visible: root.primary
-        border.color: Theme.cyan
+        radius: 8
+        color: {
+            const lit = mouse.containsMouse && root.enabled
+            if (root.primary)
+                return lit ? Qt.lighter(Theme.marigold, 1.08) : Theme.marigold
+            return lit ? Theme.controlHi : Theme.control
+        }
+        border.color: Theme.fg
         border.width: root.activeFocus ? 2 : 0
-        gradient: Gradient {
-            orientation: Gradient.Horizontal
-            GradientStop { position: 0; color: mouse.containsMouse && root.enabled ? "#ff72b8" : Theme.accent }
-            GradientStop { position: 1; color: mouse.containsMouse && root.enabled ? "#9477ff" : Theme.violet }
-        }
     }
-    Row {
-        id: content
+    UiText {
+        id: label
         anchors.centerIn: parent
-        spacing: 8
-        Icon {
-            visible: root.glyph.length > 0
-            name: root.glyph
-            color: root.primary ? "white" : Theme.cyan
-            size: 16
-            anchors.verticalCenter: parent.verticalCenter
-        }
-        Text {
-            text: root.text
-            color: root.primary ? "white" : Theme.text
-            font.pixelSize: 13
-            font.weight: Font.DemiBold
-            anchors.verticalCenter: parent.verticalCenter
-        }
+        width: Math.min(implicitWidth, root.width - 8)
+        elide: Text.ElideRight
+        text: root.text
+        color: root.primary ? Theme.ink : Theme.fg
+        font.weight: root.primary ? Font.DemiBold : Font.Medium
     }
     MouseArea {
         id: mouse

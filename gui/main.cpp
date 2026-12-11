@@ -1,4 +1,6 @@
+#include <QFontDatabase>
 #include <QGuiApplication>
+#include <QIcon>
 #include <QQmlApplicationEngine>
 #include <QQuickStyle>
 #include <QQuickWindow>
@@ -169,7 +171,14 @@ int main(int argc, char** argv) {
     QGuiApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("AudioRoll"));
     app.setOrganizationName(QStringLiteral("AudioRoll"));
+    app.setWindowIcon(QIcon(QStringLiteral(":/audioroll-icon.png")));
     QQuickStyle::setStyle(QStringLiteral("Basic"));
+    // Registered, not made the default: the roll views and exported videos keep the system font.
+    for (const auto* font : {"Figtree-Regular", "Figtree-Medium", "Figtree-SemiBold", "Figtree-Bold",
+                             "BricolageGrotesque-SemiBold", "BricolageGrotesque-Bold"}) {
+        if (QFontDatabase::addApplicationFont(QStringLiteral(":/fonts/%1.ttf").arg(QLatin1String(font))) < 0)
+            std::cerr << "could not load font " << font << '\n';
+    }
 
     const auto job = parse(app.arguments());
     if (!job.video.isEmpty() && (!job.shot.isEmpty() || job.playCheck)) {

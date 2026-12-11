@@ -10,8 +10,6 @@ Item {
     property bool hasLoop: false
     property real loopStart: 0
     property real loopEnd: 0
-    property color tintA: Theme.accent
-    property color tintB: Theme.violet
     signal seekRequested(real seconds)
     // A scrub is one gesture: the owner can pause for its duration instead of restarting playback per move.
     signal scrubStarted
@@ -29,10 +27,7 @@ Item {
             if (n === 0) return
             const step = width / n
             const mid = height / 2
-            const g = ctx.createLinearGradient(0, 0, width, 0)
-            g.addColorStop(0, lit ? root.tintA : Qt.rgba(root.tintA.r, root.tintA.g, root.tintA.b, 0.28))
-            g.addColorStop(1, lit ? root.tintB : Qt.rgba(root.tintB.r, root.tintB.g, root.tintB.b, 0.28))
-            ctx.fillStyle = g
+            ctx.fillStyle = lit ? Theme.marigold : Theme.waveRest
             const barWidth = Math.max(1, step - 1)
             for (let i = 0; i < n; ++i) {
                 const h = Math.max(1.5, Math.pow(root.peaks[i], 0.8) * (height - 6))
@@ -49,9 +44,8 @@ Item {
 
     Rectangle {
         anchors.fill: parent
-        radius: Theme.radius
-        color: Theme.bgDeep
-        border.color: Theme.stroke
+        radius: 10
+        color: Theme.surface
     }
     Item {
         anchors.fill: parent
@@ -62,9 +56,9 @@ Item {
             x: parent.width * root.loopStart / root.duration
             width: parent.width * (root.loopEnd - root.loopStart) / root.duration
             height: parent.height
-            color: "#18ffd166"
-            Rectangle { width: 2; height: parent.height; color: Theme.gold }
-            Rectangle { width: 2; height: parent.height; color: Theme.gold; anchors.right: parent.right }
+            color: Qt.rgba(Theme.coral.r, Theme.coral.g, Theme.coral.b, 0.12)
+            Rectangle { width: 3; height: parent.height; color: Theme.coral }
+            Rectangle { width: 3; height: parent.height; color: Theme.coral; anchors.right: parent.right }
         }
         Bars { lit: false; width: parent.width; height: parent.height }
         Item {
@@ -78,8 +72,7 @@ Item {
             x: parent.width * root.progress - 1
             width: 2
             height: parent.height
-            color: "white"
-            opacity: 0.9
+            color: Theme.aqua
         }
     }
     MouseArea {

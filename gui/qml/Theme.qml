@@ -20,6 +20,22 @@ QtObject {
     readonly property int radius: 14
     readonly property int gutter: 16
 
+    // The window around the roll. The colours above still belong to the roll views and the video exporter.
+    readonly property color ink: "#101a52"
+    readonly property color surface: "#1c2a78"
+    readonly property color control: "#2c3f9e"
+    readonly property color controlHi: "#3a51bd"
+    readonly property color divider: "#3a4cae"
+    readonly property color fg: "#e4e8ff"
+    readonly property color fgDim: "#b4bef0"
+    readonly property color marigold: "#ffd15c"
+    readonly property color coral: "#ff8a75"
+    readonly property color aqua: "#6fe3d4"
+    readonly property color mint: "#7ee8b0"
+    readonly property color waveRest: "#4a5fc4"
+    readonly property string bodyFont: "Figtree"
+    readonly property string displayFont: "Bricolage Grotesque"
+
     function clock(seconds) {
         const total = Math.max(0, seconds)
         const m = Math.floor(total / 60)
