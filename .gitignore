@@ -1,3 +1,12 @@
+### Project Specific Files/Folders
+midi/
+out/
+
+
+
+
+
+
 ### C++ template
 # Prerequisites
 *.d
