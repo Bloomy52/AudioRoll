@@ -51,6 +51,16 @@ if(WIN32)
     set_source_files_properties(gui/resources/audioroll.rc PROPERTIES OBJECT_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/gui/resources/audioroll.ico)
 endif()
 qt_add_resources(AudioRoll "app-icon" PREFIX "/" BASE gui/resources FILES gui/resources/audioroll-icon.png)
+qt_add_resources(AudioRoll "app-fonts" PREFIX "/" BASE gui/resources FILES
+    gui/resources/fonts/Figtree-Regular.ttf
+    gui/resources/fonts/Figtree-Medium.ttf
+    gui/resources/fonts/Figtree-SemiBold.ttf
+    gui/resources/fonts/Figtree-Bold.ttf
+    gui/resources/fonts/BricolageGrotesque-SemiBold.ttf
+    gui/resources/fonts/BricolageGrotesque-Bold.ttf
+    gui/resources/fonts/OFL-Figtree.txt
+    gui/resources/fonts/OFL-BricolageGrotesque.txt
+)
 
 qt_add_qml_module(AudioRoll
     URI AudioRoll
@@ -78,7 +88,8 @@ qt_add_qml_module(AudioRoll
         gui/qml/ExportScene.qml
         gui/qml/PillButton.qml
         gui/qml/PillComboBox.qml
-        gui/qml/Chip.qml
+        gui/qml/ToggleButton.qml
+        gui/qml/UiText.qml
         gui/qml/Icon.qml
 )
 

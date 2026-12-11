@@ -4,7 +4,7 @@ import QtQuick.Dialogs
 import QtQuick.Layouts
 import AudioRoll
 
-// The export cards, scrolling when the window is too short to show them all.
+// The video and WAV exports, scrolling when the window is too short to show them both.
 Flickable {
     id: root
     required property Studio studio
@@ -74,38 +74,12 @@ Flickable {
     ColumnLayout {
         id: column
         width: root.width
-        spacing: 12
-
-        Text {
-            text: "Export"
-            color: Theme.text
-            font.pixelSize: 18
-            font.weight: Font.Bold
-        }
-
-        ExportCard {
-            Layout.fillWidth: true
-            title: "Render WAV"
-            glyph: "wave"
-            tint: Theme.cyan
-            blurb: root.studio.currentKind === "midi"
-                ? "Render the synthesized MIDI track to a stereo 16-bit WAV."
-                : "Export stereo 16-bit WAV at the source sample rate, preserving any loop markers."
-            lockedText: "Select an audio or MIDI file first."
-            unlocked: root.studio.canRenderWav && !root.studio.busy
-            actionText: "Render WAV…"
-            onActivated: {
-                wavDialog.currentFolder = root.studio.suggestedFolder()
-                wavDialog.currentFile = root.studio.suggestedName("wav")
-                wavDialog.open()
-            }
-        }
+        spacing: 18
 
         ExportCard {
             Layout.fillWidth: true
             title: "Export video"
-            glyph: "play"
-            tint: Theme.violet
+            emphasised: true
             blurb: root.studio.currentKind === "midi" || root.studio.usingMidi
                 ? "Film the falling piano roll with the audio track using FFmpeg."
                 : "Film the spectrum roll falling to the music using FFmpeg."
@@ -126,11 +100,9 @@ Flickable {
 
             RowLayout {
                 Layout.fillWidth: true
-                Text { text: "Container"; color: Theme.textDim; font.pixelSize: 12; Layout.fillWidth: true }
+                UiText { text: "Container"; Layout.fillWidth: true }
                 PillComboBox {
-                    implicitWidth: 146
-                    implicitHeight: 30
-                    font.pixelSize: 12
+                    implicitWidth: 150
                     model: root.containers.map(c => c.label)
                     currentIndex: root.videoContainerIndex
                     Accessible.name: "Video container"
@@ -139,11 +111,9 @@ Flickable {
             }
             RowLayout {
                 Layout.fillWidth: true
-                Text { text: "Video codec"; color: Theme.textDim; font.pixelSize: 12; Layout.fillWidth: true }
+                UiText { text: "Video codec"; Layout.fillWidth: true }
                 PillComboBox {
-                    implicitWidth: 146
-                    implicitHeight: 30
-                    font.pixelSize: 12
+                    implicitWidth: 150
                     model: root.availableVideoCodecs.map(c => c.label)
                     currentIndex: Math.min(root.videoCodecIndex, Math.max(0, model.length - 1))
                     Accessible.name: "Video codec"
@@ -152,11 +122,9 @@ Flickable {
             }
             RowLayout {
                 Layout.fillWidth: true
-                Text { text: "Audio codec"; color: Theme.textDim; font.pixelSize: 12; Layout.fillWidth: true }
+                UiText { text: "Audio codec"; Layout.fillWidth: true }
                 PillComboBox {
-                    implicitWidth: 146
-                    implicitHeight: 30
-                    font.pixelSize: 12
+                    implicitWidth: 150
                     model: root.availableAudioCodecs.map(c => c.label)
                     currentIndex: Math.min(root.audioCodecIndex, Math.max(0, model.length - 1))
                     Accessible.name: "Audio codec"
@@ -165,11 +133,9 @@ Flickable {
             }
             RowLayout {
                 Layout.fillWidth: true
-                Text { text: "Resolution"; color: Theme.textDim; font.pixelSize: 12; Layout.fillWidth: true }
+                UiText { text: "Resolution"; Layout.fillWidth: true }
                 PillComboBox {
-                    implicitWidth: 146
-                    implicitHeight: 30
-                    font.pixelSize: 12
+                    implicitWidth: 150
                     model: root.videoSizes.map(s => s.label)
                     currentIndex: root.videoSizeIndex
                     Accessible.name: "Video resolution"
@@ -178,11 +144,9 @@ Flickable {
             }
             RowLayout {
                 Layout.fillWidth: true
-                Text { text: "Frame rate"; color: Theme.textDim; font.pixelSize: 12; Layout.fillWidth: true }
+                UiText { text: "Frame rate"; Layout.fillWidth: true }
                 PillComboBox {
-                    implicitWidth: 146
-                    implicitHeight: 30
-                    font.pixelSize: 12
+                    implicitWidth: 150
                     model: root.videoRates.map(r => r.label)
                     currentIndex: root.videoFpsIndex
                     Accessible.name: "Video frame rate"
@@ -191,16 +155,36 @@ Flickable {
             }
             RowLayout {
                 Layout.fillWidth: true
-                Text { text: "Acceleration"; color: Theme.textDim; font.pixelSize: 12; Layout.fillWidth: true }
+                UiText { text: "Acceleration"; Layout.fillWidth: true }
                 PillComboBox {
-                    implicitWidth: 146
-                    implicitHeight: 30
-                    font.pixelSize: 12
+                    implicitWidth: 150
                     model: root.accelModes.map(a => a.label)
                     currentIndex: root.hardwareAccelIndex
                     Accessible.name: "Hardware acceleration"
                     onActivated: index => root.hardwareAccelIndex = index
                 }
+            }
+        }
+
+        Rectangle {
+            Layout.fillWidth: true
+            implicitHeight: 1
+            color: Theme.divider
+        }
+
+        ExportCard {
+            Layout.fillWidth: true
+            title: "Render WAV"
+            blurb: root.studio.currentKind === "midi"
+                ? "Render the synthesized MIDI track to a stereo 16-bit WAV."
+                : "Export stereo 16-bit WAV at the source sample rate, preserving any loop markers."
+            lockedText: "Select an audio or MIDI file first."
+            unlocked: root.studio.canRenderWav && !root.studio.busy
+            actionText: "Render WAV…"
+            onActivated: {
+                wavDialog.currentFolder = root.studio.suggestedFolder()
+                wavDialog.currentFile = root.studio.suggestedName("wav")
+                wavDialog.open()
             }
         }
 
