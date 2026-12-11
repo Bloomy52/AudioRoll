@@ -3,8 +3,10 @@
 #include "level.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
+#include <map>
 #include <vector>
 
 namespace audioroll {
@@ -25,7 +27,8 @@ float uniformNoise(std::uint32_t& state) {
     return static_cast<float>(static_cast<int>(nextRand(state) >> 16) - 32768) / 32768.0f;
 }
 
-void renderDrum(const MidiNote& note, unsigned rate, std::vector<float>& mix, std::uint32_t& rng) {
+void renderDrum(const MidiNote& note, unsigned rate, std::vector<float>& mix, std::vector<float>* stem,
+                std::uint32_t& rng) {
     const auto start = static_cast<std::size_t>(std::max(0.0, note.start) * rate);
     const auto totalFrames = mix.size() / 2;
     if (start >= totalFrames) return;
@@ -46,6 +49,7 @@ void renderDrum(const MidiNote& note, unsigned rate, std::vector<float>& mix, st
             const float sample = amp * 1.4f * env * static_cast<float>(std::sin(phase));
             mix[(start + i) * 2] += sample;
             mix[(start + i) * 2 + 1] += sample;
+            if (stem) (*stem)[start + i] += sample;
         }
         return;
     }
@@ -65,6 +69,7 @@ void renderDrum(const MidiNote& note, unsigned rate, std::vector<float>& mix, st
             const float sample = amp * 0.65f * env * hp;
             mix[(start + i) * 2] += sample;
             mix[(start + i) * 2 + 1] += sample;
+            if (stem) (*stem)[start + i] += sample;
         }
         return;
     }
@@ -80,10 +85,11 @@ void renderDrum(const MidiNote& note, unsigned rate, std::vector<float>& mix, st
         const float sample = amp * (body + snap);
         mix[(start + i) * 2] += sample;
         mix[(start + i) * 2 + 1] += sample;
+        if (stem) (*stem)[start + i] += sample;
     }
 }
 
-void renderMelodic(const MidiNote& note, unsigned rate, std::vector<float>& mix) {
+void renderMelodic(const MidiNote& note, unsigned rate, std::vector<float>& mix, std::vector<float>* stem) {
     const auto totalFrames = mix.size() / 2;
     const auto start = static_cast<std::size_t>(std::max(0.0, note.start) * rate);
     const double heldEnd = std::max(note.end, note.start + 0.05);
@@ -136,12 +142,13 @@ void renderMelodic(const MidiNote& note, unsigned rate, std::vector<float>& mix)
         const float sample = wave * env;
         mix[frame * 2] += sample * leftGain;
         mix[frame * 2 + 1] += sample * rightGain;
+        if (stem) (*stem)[frame] += sample * amp;
     }
 }
 
 }
 
-SynthesizedMidi synthesizeMidi(const MidiFile& midi, unsigned rate) {
+SynthesizedMidi synthesizeMidi(const MidiFile& midi, unsigned rate, bool includeStems) {
     SynthesizedMidi result;
     result.rate = std::max(8000u, rate);
     double lastEnd = midi.seconds;
@@ -150,19 +157,57 @@ SynthesizedMidi synthesizeMidi(const MidiFile& midi, unsigned rate) {
     const auto frames = static_cast<std::size_t>(std::ceil(totalSeconds * result.rate));
 
     std::vector<float> mix(frames * 2, 0.0f);
+    struct StemAccum {
+        std::vector<float> mono;
+        std::size_t totalNotes = 0;
+        std::size_t drumNotes = 0;
+    };
+    std::map<unsigned, StemAccum> stemMap;
+    constexpr unsigned trackLimit = 32;
+
     std::uint32_t rng = 0x51a7b3c9u;
     for (const auto& note : midi.notes) {
-        if (note.channel == 9) renderDrum(note, result.rate, mix, rng);
-        else renderMelodic(note, result.rate, mix);
+        std::vector<float>* stem = nullptr;
+        if (includeStems) {
+            const unsigned track = std::min(note.part, trackLimit - 1);
+            auto& entry = stemMap[track];
+            if (entry.mono.empty()) entry.mono.assign(frames, 0.0f);
+            ++entry.totalNotes;
+            if (note.channel == 9) ++entry.drumNotes;
+            stem = &entry.mono;
+        }
+        if (note.channel == 9) renderDrum(note, result.rate, mix, stem, rng);
+        else renderMelodic(note, result.rate, mix, stem);
     }
 
     float peak = 0.0f;
     for (const float sample : mix) peak = std::max(peak, std::abs(sample));
+    for (const auto& [track, entry] : stemMap) {
+        for (const float sample : entry.mono) peak = std::max(peak, std::abs(sample));
+    }
     const double scale = peak > 0.891f ? 0.891 / peak : 1.0;
 
     result.pcm.resize(mix.size());
     for (std::size_t i = 0; i < mix.size(); ++i) {
         result.pcm[i] = scaleTo16(static_cast<double>(mix[i]) * 32767.0, scale);
+    }
+    if (includeStems) {
+        result.stems.reserve(stemMap.size());
+        for (const auto& [track, entry] : stemMap) {
+            MidiStem stem;
+            stem.track = track;
+            if (track < midi.partNames.size() && !midi.partNames[track].empty()) {
+                stem.name = midi.partNames[track];
+            } else {
+                stem.name = "Track " + std::to_string(track + 1);
+            }
+            stem.percussion = entry.drumNotes > 0 && entry.drumNotes * 2 >= entry.totalNotes;
+            stem.mono.resize(entry.mono.size());
+            for (std::size_t i = 0; i < entry.mono.size(); ++i) {
+                stem.mono[i] = scaleTo16(static_cast<double>(entry.mono[i]) * 32767.0, scale);
+            }
+            result.stems.push_back(std::move(stem));
+        }
     }
     result.clipGain = 1.0;
     return result;

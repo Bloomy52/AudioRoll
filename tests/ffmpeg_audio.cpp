@@ -6,6 +6,7 @@
 #include "wav.hpp"
 
 #include <QCoreApplication>
+#include <QProcess>
 #include <QTemporaryDir>
 
 #include <cmath>
@@ -123,6 +124,57 @@ int main(int argc, char** argv) {
                         std::abs(double(loaded.midiPlan->notes[0].start) / loaded.rate - 0.1) < 0.01,
                     "loads companion MIDI sidecar with .roll midi offset");
         ok &= check(loaded.rollHints.rules.size() == 1, "loads companion .roll sidecar");
+
+        // 4. Video extension recognition, multi-track video audio extraction, and silent-video error handling.
+        ok &= check(audioroll::gui::isVideoExtension("clip.mp4") && audioroll::gui::isVideoExtension("clip.m4v") &&
+                        audioroll::gui::isVideoExtension("clip.avi") && audioroll::gui::isAudioExtension("clip.mov"),
+                    "recognizes video containers for import");
+
+        const QString ffmpeg = audioroll::findFfmpegExecutable();
+        const auto videoPath = root / "multitrack.mkv";
+        QProcess mkVideo;
+        mkVideo.start(ffmpeg, {"-hide_banner", "-loglevel", "error", "-y",
+                               "-f", "lavfi", "-i", "color=size=64x64:rate=10:duration=0.3",
+                               "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=0.3",
+                               "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=44100:duration=0.3",
+                               "-map", "0:v:0", "-map", "1:a:0", "-map", "2:a:0",
+                               "-ac:a:0", "2", "-ac:a:1", "1",
+                               "-metadata:s:a:0", "language=eng", "-metadata:s:a:1", "title=Commentary",
+                               "-c:v", "mpeg4", "-c:a", "pcm_s16le",
+                               QString::fromStdString(audioroll::toUtf8(videoPath))});
+        const bool madeVideo = mkVideo.waitForFinished(10000) && mkVideo.exitCode() == 0;
+        ok &= check(madeVideo, "synthesizes test multi-track video");
+        if (madeVideo) {
+            const auto vlib = audioroll::gui::openLibrary(videoPath);
+            ok &= check(vlib.scenes.size() == 1 && vlib.scenes[0].entries.size() == 1, "opens video file directly");
+            const auto track0 = audioroll::gui::loadSound(vlib.scenes[0].entries[0], 0, nullptr, 0);
+            const auto track1 = audioroll::gui::loadSound(vlib.scenes[0].entries[0], 0, nullptr, 1);
+            ok &= check(track0.decoded && track0.decoded->tracks.size() == 2,
+                        "probes both audio tracks in video");
+            ok &= check(track0.sourceChannels == 2 && track1.sourceChannels == 1,
+                        "extracts distinct channel layouts per video audio track");
+            ok &= check(track1.decoded && track1.decoded->trackIndex == 1 &&
+                            track1.decoded->tracks[1].title == "Commentary",
+                        "preserves video audio track metadata and index");
+            ok &= check(!track0.pcm.empty() && !track1.pcm.empty() && track0.pcm != track1.pcm,
+                        "extracted audio tracks contain distinct audio");
+        }
+
+        const auto silentVideoPath = root / "silent.mp4";
+        QProcess mkSilent;
+        mkSilent.start(ffmpeg, {"-hide_banner", "-loglevel", "error", "-y",
+                                "-f", "lavfi", "-i", "color=size=64x64:rate=10:duration=0.2",
+                                "-c:v", "mpeg4",
+                                QString::fromStdString(audioroll::toUtf8(silentVideoPath))});
+        if (mkSilent.waitForFinished(10000) && mkSilent.exitCode() == 0) {
+            bool caughtNoAudio = false;
+            try {
+                audioroll::decodeAudioWithFfmpeg(silentVideoPath);
+            } catch (const audioroll::Error& err) {
+                caughtNoAudio = std::string(err.code) == "no_audio_track";
+            }
+            ok &= check(caughtNoAudio, "silent video reports no_audio_track error");
+        }
     } else {
         std::cout << "ffmpeg not present on PATH; skipping subprocess decode test\n";
     }
