@@ -1,0 +1,25 @@
+{
+  "version": 3,
+  "configurePresets": [
+    {
+      "name": "default",
+      "displayName": "Default (Qt found automatically)",
+      "binaryDir": "${sourceDir}/build",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "app",
+      "configurePreset": "default",
+      "targets": ["AudioRoll"]
+    },
+    {
+      "name": "package",
+      "configurePreset": "default",
+      "targets": ["audioroll-package"]
+    }
+  ]
+}

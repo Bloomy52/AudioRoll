@@ -8,6 +8,8 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 find_package(Qt6 6.8 REQUIRED COMPONENTS Quick QuickControls2 Multimedia Concurrent ShaderTools GuiPrivate)
 qt_standard_project_setup(REQUIRES 6.8)
 
+include(cmake/AudioRollOut.cmake)
+
 add_library(audioroll-core STATIC
     src/midi.cpp
     src/midi_synth.cpp
@@ -98,6 +100,9 @@ if(APPLE)
     set_source_files_properties(gui/mediakeys.mm PROPERTIES COMPILE_OPTIONS -fobjc-arc)
     target_link_libraries(AudioRoll PRIVATE "-framework MediaPlayer")
 endif()
+
+audioroll_copy_to_out(AudioRoll)
+audioroll_add_package_target()
 
 include(CTest)
 if(BUILD_TESTING)
