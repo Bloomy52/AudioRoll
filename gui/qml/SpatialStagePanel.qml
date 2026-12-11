@@ -190,16 +190,22 @@ Rectangle {
 
                 // Draggable spatial source nodes
                 Repeater {
-                    model: root.sources
+                    // Integer model: delegates survive per-drag source updates
+                    // (a list model would recreate them and cancel the mouse grab).
+                    model: root.sources.length
                     delegate: Item {
                         id: node
-                        required property var modelData
+                        required property int index
+                        readonly property var src: root.sources[index] ?? ({
+                            index: index, id: index, name: "", azimuth: 0, elevation: 0,
+                            distance: 1, muted: false, color: "transparent"
+                        })
                         readonly property real spread: root.studio.spatialSpread
-                        readonly property real effAzRad: Math.max(-Math.PI, Math.min(Math.PI, (modelData.azimuth * spread) * Math.PI / 180.0))
-                        readonly property real normDist: Math.max(0.14, Math.min(1.0, modelData.distance / stageBox.maxDist))
+                        readonly property real effAzRad: Math.max(-Math.PI, Math.min(Math.PI, (src.azimuth * spread) * Math.PI / 180.0))
+                        readonly property real normDist: Math.max(0.14, Math.min(1.0, src.distance / stageBox.maxDist))
                         readonly property real px: stageBox.cx + stageBox.maxR * normDist * Math.sin(effAzRad)
                         readonly property real py: stageBox.cy - stageBox.maxR * normDist * Math.cos(effAzRad)
-                        readonly property bool selected: root.selectedIndex === modelData.index
+                        readonly property bool selected: root.selectedIndex === src.index
 
                         x: px - width / 2
                         y: py - height / 2
@@ -212,19 +218,19 @@ Rectangle {
                             width: node.selected ? 24 : 20
                             height: width
                             radius: width / 2
-                            color: node.modelData.muted ? Theme.control : node.modelData.color
-                            opacity: node.modelData.muted ? 0.45 : 0.92
+                            color: node.src.muted ? Theme.control : node.src.color
+                            opacity: node.src.muted ? 0.45 : 0.92
                             border.color: node.selected ? Theme.fg : Theme.ink
                             border.width: node.selected ? 2 : 1.5
 
                             UiText {
                                 anchors.centerIn: parent
                                 text: root.studio.currentKind === "midi"
-                                    ? String(node.modelData.id + 1)
-                                    : String(node.modelData.name).slice(0, 2)
+                                    ? String(node.src.id + 1)
+                                    : String(node.src.name).slice(0, 2)
                                 font.pixelSize: 10
                                 font.weight: Font.Bold
-                                color: node.modelData.muted ? Theme.fgDim : Theme.ink
+                                color: node.src.muted ? Theme.fgDim : Theme.ink
                             }
                         }
 
@@ -234,11 +240,11 @@ Rectangle {
                             hoverEnabled: true
                             cursorShape: Qt.OpenHandCursor
                             onPressed: mouse => {
-                                root.selectedIndex = node.modelData.index
+                                root.selectedIndex = node.src.index
                                 cursorShape = Qt.ClosedHandCursor
                             }
                             onReleased: cursorShape = Qt.OpenHandCursor
-                            onDoubleClicked: root.studio.setSpatialSourceMuted(node.modelData.index, !node.modelData.muted)
+                            onDoubleClicked: root.studio.setSpatialSourceMuted(node.src.index, !node.src.muted)
                             onPositionChanged: mouse => {
                                 if (!pressed) return
                                 const pt = mapToItem(stageBox, mouse.x, mouse.y)
@@ -250,15 +256,15 @@ Rectangle {
                                 const effAzDeg = Math.atan2(dx, dy) * 180.0 / Math.PI
                                 const sp = Math.max(0.2, root.studio.spatialSpread)
                                 const az = Math.max(-180.0, Math.min(180.0, effAzDeg / sp))
-                                root.studio.setSpatialSourcePosition(node.modelData.index, az, node.modelData.elevation, dist)
+                                root.studio.setSpatialSourcePosition(node.src.index, az, node.src.elevation, dist)
                             }
                         }
 
                         C.ToolTip.visible: dragArea.containsMouse && !dragArea.pressed
-                        C.ToolTip.text: node.modelData.name
-                            + " · " + Math.round(node.modelData.azimuth) + "°"
-                            + " · " + node.modelData.distance.toFixed(1) + " m"
-                            + (node.modelData.muted ? " (muted)" : "")
+                        C.ToolTip.text: node.src.name
+                            + " · " + Math.round(node.src.azimuth) + "°"
+                            + " · " + node.src.distance.toFixed(1) + " m"
+                            + (node.src.muted ? " (muted)" : "")
                     }
                 }
             }

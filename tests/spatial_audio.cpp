@@ -110,6 +110,7 @@ int main(int argc, char** argv) {
                     surroundSources[4].name == "Surround Left",
                 "5.1 channels map to surround speaker roles");
 
+#ifdef __APPLE__
     // 4. macOS AVFoundation offline & live engine verification.
     ok &= check(SpatialAudioEngine::isSupported(), "AVFoundation spatial audio is supported on macOS");
 
@@ -193,6 +194,9 @@ int main(int argc, char** argv) {
     } else {
         std::cerr << "note: live engine prepare skipped (" << err.toStdString() << ")\n";
     }
+#else
+    ok &= check(!SpatialAudioEngine::isSupported(), "spatial engine reports unsupported off macOS");
+#endif
 
     std::cout << (ok ? "spatial-audio ok\n" : "spatial-audio FAILED\n");
     return ok ? 0 : 1;
