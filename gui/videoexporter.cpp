@@ -646,7 +646,14 @@ bool VideoExporter::start(Studio& studio, const QString& path, const VideoSettin
     partPath_ = path + QStringLiteral(".part");
     auto audio = std::make_unique<QTemporaryFile>(QDir::temp().filePath(QStringLiteral("audioroll-audio-XXXXXX.pcm")));
     std::vector<std::int16_t> leveled;
-    if (sound->clipGain != 1.0) {
+    if (studio.usingSpatial() && !studio.spatialSourceList().empty()) {
+        QString spatialErr;
+        if (!SpatialAudioEngine::renderOffline(*sound, studio.spatialSourceList(), studio.spatialSettings(),
+                                               sound->clipGain, leveled, spatialErr)) {
+            error = tr("spatial audio render failed: %1").arg(spatialErr);
+            return false;
+        }
+    } else if (sound->clipGain != 1.0) {
         leveled.reserve(sound->pcm.size());
         for (const auto sample : sound->pcm) leveled.push_back(scaleTo16(sample, sound->clipGain));
     }
