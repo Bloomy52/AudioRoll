@@ -1,4 +1,5 @@
 #include <QGuiApplication>
+#include <QIcon>
 #include <QQmlApplicationEngine>
 #include <QQuickStyle>
 #include <QQuickWindow>
@@ -169,6 +170,7 @@ int main(int argc, char** argv) {
     QGuiApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("AudioRoll"));
     app.setOrganizationName(QStringLiteral("AudioRoll"));
+    app.setWindowIcon(QIcon(QStringLiteral(":/audioroll-icon.png")));
     QQuickStyle::setStyle(QStringLiteral("Basic"));
 
     const auto job = parse(app.arguments());

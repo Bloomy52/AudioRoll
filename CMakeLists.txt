@@ -39,11 +39,18 @@ target_link_libraries(audioroll-gui-backend PUBLIC audioroll-core Qt6::Core)
 
 set_source_files_properties(gui/qml/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 
-qt_add_executable(AudioRoll MACOSX_BUNDLE gui/main.cpp)
+qt_add_executable(AudioRoll MACOSX_BUNDLE gui/main.cpp gui/resources/AppIcon.icns)
 set_target_properties(AudioRoll PROPERTIES
     OUTPUT_NAME "AudioRoll"
     MACOSX_BUNDLE_BUNDLE_NAME "AudioRoll"
+    MACOSX_BUNDLE_ICON_FILE "AppIcon.icns"
 )
+set_source_files_properties(gui/resources/AppIcon.icns PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+if(WIN32)
+    target_sources(AudioRoll PRIVATE gui/resources/audioroll.rc)
+    set_source_files_properties(gui/resources/audioroll.rc PROPERTIES OBJECT_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/gui/resources/audioroll.ico)
+endif()
+qt_add_resources(AudioRoll "app-icon" PREFIX "/" BASE gui/resources FILES gui/resources/audioroll-icon.png)
 
 qt_add_qml_module(AudioRoll
     URI AudioRoll
