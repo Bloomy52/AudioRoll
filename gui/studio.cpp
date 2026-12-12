@@ -782,11 +782,19 @@ double Studio::audiblePosition() const {
     if (!current_ || !current_->rate) return 0;
     if (spatial_) return spatial_->audibleFrame() / current_->rate;
     if (!device_) return 0;
-    // A suspended sink still holds what it was about to play, so that audio is not heard yet either.
-    const auto buffered = sink_ && sink_->state() != QAudio::StoppedState
-                              ? std::max<qsizetype>(0, sink_->bufferSize() - sink_->bytesFree()) / 4
-                              : 0;
-    return device_->audibleFrame(std::uint64_t(buffered)) / current_->rate;
+    return device_->audibleFrame(sinkBuffered()) / current_->rate;
+}
+
+std::uint64_t Studio::sinkBuffered() const {
+    if (!sink_) return 0;
+    switch (sink_->state()) {
+    case QAudio::ActiveState:
+    case QAudio::IdleState:
+        return std::uint64_t(std::max<qsizetype>(0, sink_->bufferSize() - sink_->bytesFree()) / 4);
+    // Still holds what it was about to play, but bytesFree() reads zero now: use the count taken on suspending.
+    case QAudio::SuspendedState: return suspendedBuffered_;
+    default: return 0;
+    }
 }
 
 double Studio::position() const {
@@ -859,6 +867,7 @@ void Studio::pause() {
         emit positionChanged();
         return;
     }
+    suspendedBuffered_ = sinkBuffered();
     sink_->suspend();
     playing_ = false;
     resetClock();
