@@ -258,6 +258,17 @@ int main(int argc, char** argv) {
                 for (std::size_t i = 0; i + 5 < out.size(); i += 6) {
                     for (unsigned c = 0; c < 6; ++c) energy[c] += double(out[i + c]) * out[i + c];
                 }
+                if (room == SpatialRoom::Dry) {
+                    // Original-mix levels: every channel, LFE included, leaves at the level it entered.
+                    double inEnergy = 0.0;
+                    for (std::uint32_t f = 0; f < bedPcm->frames; ++f) {
+                        const double v = bedPcm->pcm[std::size_t(f) * 6 + in] / 32768.0;
+                        inEnergy += v * v;
+                    }
+                    const double gainDb = 10.0 * std::log10((energy[in] + 1e-20) / (inEnergy + 1e-20));
+                    if (std::abs(gainDb) > 0.5) std::cerr << "  " << names[in] << " gain " << gainDb << " dB\n";
+                    ok &= check(std::abs(gainDb) <= 0.5, "5.1 channel keeps its mixed level");
+                }
                 double worstLeak = 0.0;
                 for (unsigned c = 0; c < 6; ++c) {
                     if (c != in) worstLeak = std::max(worstLeak, energy[c]);

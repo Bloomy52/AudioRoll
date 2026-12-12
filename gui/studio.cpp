@@ -996,15 +996,40 @@ void Studio::pushSpatialPositions() {
 // Leaves the original mix for a user-chosen look: Room and Spread then apply as set. Positions stay put.
 void Studio::leaveOriginalMix() { spatialOriginalMix_ = false; }
 
+bool Studio::spatialOriginalMixEdited() const {
+    if (!spatialOriginalMix()) return false;
+    return std::any_of(spatialSources_.begin(), spatialSources_.end(), [](const SpatialSource& s) {
+        if (s.lfe) return false;
+        const auto& a = s.position;
+        const auto& b = s.layoutPosition;
+        return std::abs(a.azimuthDeg - b.azimuthDeg) > 0.5 || std::abs(a.elevationDeg - b.elevationDeg) > 0.5 ||
+               std::abs(a.distance - b.distance) > 0.01;
+    });
+}
+
+void Studio::restoreOriginalMix() {
+    if (!spatialOriginalMixAvailable()) return;
+    const bool wasOriginal = spatialOriginalMix();
+    spatialOriginalMix_ = true;
+    // Always reapply the stream layout, even when already in Original mix, so moved speakers snap back.
+    if (!spatialSources_.empty()) {
+        applyOriginalLayout(spatialSources_);
+        pushSpatialPositions();
+    }
+    if (!wasOriginal) {
+        if (spatial_) spatial_->updateSettings(spatialSettings());
+        emit spatialChanged();
+    }
+}
+
 void Studio::setSpatialOriginalMix(bool enabled) {
-    if (!spatialOriginalMixAvailable() || enabled == spatialOriginalMix()) return;
+    if (!spatialOriginalMixAvailable()) return;
     if (enabled) {
-        spatialOriginalMix_ = true;
-        if (!spatialSources_.empty()) {
-            applyOriginalLayout(spatialSources_);
-            pushSpatialPositions();
-        }
-    } else {
+        restoreOriginalMix();
+        return;
+    }
+    if (!spatialOriginalMix()) return;
+    {
         leaveOriginalMix();
         if (current_ && !spatialSources_.empty()) {
             applySpatialPreset(spatialSources_, current_->kind, spatialSettings_.preset);

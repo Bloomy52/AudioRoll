@@ -282,14 +282,15 @@ Rectangle {
                     // with no added room or widening. It is the default for every opened audio stream.
                     readonly property bool hasOriginal: root.studio.spatialOriginalMixAvailable
                     implicitWidth: 156
-                    model: hasOriginal ? ["Original mix", "Stage Arc", "Wide 360°", "Studio Monitors"]
+                    model: hasOriginal ? [root.studio.spatialOriginalMixEdited ? "Original mix (edited)" : "Original mix",
+                                          "Stage Arc", "Wide 360°", "Studio Monitors"]
                                        : ["Stage Arc", "Wide 360°", "Studio Monitors"]
                     currentIndex: !hasOriginal ? root.studio.spatialPreset
                                 : (root.studio.spatialOriginalMix ? 0 : root.studio.spatialPreset + 1)
                     Accessible.name: "Spatial layout preset"
                     onActivated: index => {
                         if (!hasOriginal) root.studio.spatialPreset = index
-                        else if (index === 0) root.studio.spatialOriginalMix = true
+                        else if (index === 0) root.studio.restoreOriginalMix() // Also snaps moved speakers back.
                         else root.studio.spatialPreset = index - 1
                     }
                 }

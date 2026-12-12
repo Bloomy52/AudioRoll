@@ -12,7 +12,7 @@ constexpr double degToRad = 3.14159265358979323846 / 180.0;
 
 // Channel beds are mixed for an equidistant speaker ring; every speaker sits at the same radius so distance
 // attenuation never changes the balance the mix engineer set.
-constexpr double bedRadius = 1.8;
+constexpr double bedRadius = spatialBedRadius;
 constexpr double heightElevation = 35.0; // ITU-R BS.2051 upper layer (30..55 degrees).
 
 struct SpeakerSlot {

@@ -251,7 +251,8 @@ void configureEnvironment(AVAudioEnvironmentNode* env,
     env.listenerVectorOrientation =
         AVAudioMake3DVectorOrientation(AVAudioMake3DVector(0.0f, 0.0f, -1.0f), AVAudioMake3DVector(0.0f, 1.0f, 0.0f));
     env.distanceAttenuationParameters.distanceAttenuationModel = AVAudioEnvironmentDistanceAttenuationModelInverse;
-    env.distanceAttenuationParameters.referenceDistance = 1.5f;
+    // Unity gain at the bed radius: a 5.1/7.1 bed keeps its mixed levels, matching the unattenuated LFE bypass.
+    env.distanceAttenuationParameters.referenceDistance = static_cast<float>(spatialBedRadius);
     env.distanceAttenuationParameters.rolloffFactor = 0.55f;
 
     switch (settings.room) {

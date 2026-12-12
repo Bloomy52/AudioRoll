@@ -101,6 +101,8 @@ class Studio : public QObject {
     Q_PROPERTY(double spatialSpread READ spatialSpread WRITE setSpatialSpread NOTIFY spatialChanged)
     Q_PROPERTY(bool spatialOriginalMix READ spatialOriginalMix WRITE setSpatialOriginalMix NOTIFY spatialChanged)
     Q_PROPERTY(bool spatialOriginalMixAvailable READ spatialOriginalMixAvailable NOTIFY spatialChanged)
+    // True while in Original mix but with speakers moved away from the stream layout.
+    Q_PROPERTY(bool spatialOriginalMixEdited READ spatialOriginalMixEdited NOTIFY spatialSourcesChanged)
     Q_PROPERTY(bool spatialHeadTracking READ spatialHeadTracking WRITE setSpatialHeadTracking NOTIFY spatialChanged)
     Q_PROPERTY(bool spatialHeadTrackingSupported READ spatialHeadTrackingSupported CONSTANT)
     Q_PROPERTY(QVariantList spatialSources READ spatialSources NOTIFY spatialSourcesChanged)
@@ -203,6 +205,9 @@ public:
     bool spatialOriginalMixAvailable() const { return current_ && current_->kind != MediaKind::Midi; }
     bool spatialOriginalMix() const { return spatialOriginalMix_ && spatialOriginalMixAvailable(); }
     void setSpatialOriginalMix(bool enabled);
+    bool spatialOriginalMixEdited() const;
+    // Enters Original mix and puts every speaker back where the stream declares it.
+    Q_INVOKABLE void restoreOriginalMix();
     bool spatialHeadTracking() const { return spatialSettings_.headTracking; }
     void setSpatialHeadTracking(bool enabled);
     bool spatialHeadTrackingSupported() const { return SpatialAudioEngine::isHeadTrackingSupported(); }

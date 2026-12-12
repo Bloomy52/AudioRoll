@@ -36,6 +36,10 @@ struct SpatialCartesian {
     float z = -1.8f;
 };
 
+// Radius of the speaker ring channel beds are placed on. It is also the distance attenuation reference, so a bed
+// on its ring plays at unity gain, level-matched with the LFE channel (which bypasses the environment).
+constexpr double spatialBedRadius = 1.8;
+
 SpatialCartesian toCartesian(const SpatialPosition& pos, double spread = 1.0);
 
 struct SpatialSource {
