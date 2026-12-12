@@ -309,6 +309,8 @@ private:
     void tick();
     double playbackGain() const;
     void resetClock() { clockValid_ = false; }
+    // Frames the stereo sink holds that have not been heard yet.
+    std::uint64_t sinkBuffered() const;
 
     std::shared_ptr<const MediaLibrary> library_;
     int scene_ = 0;
@@ -369,6 +371,8 @@ private:
     QElapsedTimer clock_;
     mutable double clockPosition_ = 0, clockAt_ = 0, clockStart_ = -1;
     mutable bool clockValid_ = false;
+    // Frames still queued in the sink when it was suspended: Qt reports no free space while suspended.
+    std::uint64_t suspendedBuffered_ = 0;
 };
 
 }
