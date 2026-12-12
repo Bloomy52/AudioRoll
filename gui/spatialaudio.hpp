@@ -36,6 +36,10 @@ struct SpatialCartesian {
     float z = -1.8f;
 };
 
+// Radius of the speaker ring channel beds are placed on. It is also the distance attenuation reference, so a bed
+// on its ring plays at unity gain, level-matched with the LFE channel (which bypasses the environment).
+constexpr double spatialBedRadius = 1.8;
+
 SpatialCartesian toCartesian(const SpatialPosition& pos, double spread = 1.0);
 
 struct SpatialSource {
@@ -44,7 +48,12 @@ struct SpatialSource {
     QColor color;
     bool percussion = false;
     bool muted = false;
+    // Low-frequency effects channel of a 5.1/7.1 bed: routed straight to the LFE output (live) or
+    // mixed equally into both ears (binaural). It is never positioned, since LFE carries no direction.
+    bool lfe = false;
     SpatialPosition position;
+    // Speaker position the stream's channel layout declares for this channel (the original mix placement).
+    SpatialPosition layoutPosition;
 
     // Non-owning slice view into PCM16 samples owned by LoadedSound.
     const std::int16_t* samples = nullptr;
@@ -60,10 +69,20 @@ struct SpatialSettings {
     bool headTracking = false;
 };
 
-// Builds spatial sources and default 3D positions for `sound` under `preset`.
-std::vector<SpatialSource> buildSpatialSources(const LoadedSound& sound, SpatialPreset preset);
+// Builds spatial sources and default 3D positions for `sound`. Audio channels are placed at the speakers their
+// stream's channel layout declares; with `originalMix` false, plain stereo follows `preset` instead.
+std::vector<SpatialSource> buildSpatialSources(const LoadedSound& sound, SpatialPreset preset, bool originalMix = false);
 // Updates the positions of `sources` in place according to `preset`.
 void applySpatialPreset(std::vector<SpatialSource>& sources, MediaKind kind, SpatialPreset preset);
+// Returns every source to the speaker position its stream declares.
+void applyOriginalLayout(std::vector<SpatialSource>& sources);
+
+// Settings that reproduce a channel bed as mixed: no added room, no widening.
+inline SpatialSettings originalMixSettings(SpatialSettings settings) {
+    settings.room = SpatialRoom::Dry;
+    settings.spread = 1.0;
+    return settings;
+}
 
 // Live AVFoundation (AVAudioEngine + AVAudioEnvironmentNode) spatial playback engine on macOS.
 class SpatialAudioEngine {
@@ -108,6 +127,15 @@ public:
                               double gain,
                               std::vector<std::int16_t>& outStereo,
                               QString& error);
+
+    // Renders `sound` offline through the live playback graph into interleaved float 5.1
+    // (L, R, C, LFE, Ls, Rs) — exactly the speaker feed macOS Spatial Audio receives during playback.
+    static bool renderOfflineSurround(const LoadedSound& sound,
+                                      const std::vector<SpatialSource>& sources,
+                                      const SpatialSettings& settings,
+                                      double gain,
+                                      std::vector<float>& out51,
+                                      QString& error);
 
 private:
     struct Impl;

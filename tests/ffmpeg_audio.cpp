@@ -52,6 +52,22 @@ int main(int argc, char** argv) {
                     "preserves PCM16 samples from streaming WAV");
     }
 
+    // 1b. WAVE_FORMAT_EXTENSIBLE output keeps the stream's speaker mask (ffmpeg writes it for >2 channels).
+    {
+        // Header exactly as ffmpeg emits for a DTS-HD MA 5.1(side) stream: mask 0x60F = FL FR FC LFE SL SR.
+        const std::uint8_t header[] = {
+            'R', 'I', 'F', 'F', 0xFF, 0xFF, 0xFF, 0xFF, 'W', 'A', 'V', 'E',
+            'f', 'm', 't', ' ', 40, 0, 0, 0, 0xFE, 0xFF, 6, 0, 0x80, 0xBB, 0, 0, 0x00, 0xCA, 0x08, 0,
+            12, 0, 16, 0, 22, 0, 16, 0, 0x0F, 0x06, 0, 0, 1, 0, 0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xAA, 0, 0x38, 0x9B, 0x71,
+            'd', 'a', 't', 'a', 0xFF, 0xFF, 0xFF, 0xFF};
+        std::vector<std::uint8_t> wav(std::begin(header), std::end(header));
+        wav.resize(wav.size() + 12, 0); // One 6-channel frame.
+        const auto decoded = audioroll::parseFfmpegWavStream(wav);
+        ok &= check(decoded.channels == 6 && decoded.rate == 48000 && decoded.frames == 1 &&
+                        decoded.channelMask == 0x60F,
+                    "parses WAVE_FORMAT_EXTENSIBLE speaker mask");
+    }
+
     QTemporaryDir tempDir;
     ok &= check(tempDir.isValid(), "temporary dir");
     const fs::path root = audioroll::fromUtf8(tempDir.path().toStdString());

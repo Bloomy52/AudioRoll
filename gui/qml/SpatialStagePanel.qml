@@ -72,9 +72,11 @@ Rectangle {
                 font.pixelSize: 12
                 text: root.studio.currentKind === "midi"
                     ? "Drag MIDI tracks around the listener. Exports render binaural 3D audio when Spatial is On."
-                    : (root.studio.sourceChannels > 2
-                        ? "All " + root.studio.sourceChannels + " audio channels are placed as virtual surround speakers."
-                        : "Places stereo channels in a 3D acoustic room. Drag nodes to customize.")
+                    : (root.studio.spatialOriginalMix
+                        ? "Original mix: every channel plays from the speaker its stream was mixed for, with no added room."
+                        : (root.studio.sourceChannels > 2
+                            ? "All " + root.studio.sourceChannels + " audio channels are placed as virtual surround speakers."
+                            : "Places stereo channels in a 3D acoustic room. Drag nodes to customize."))
             }
 
             // 2D Top-Down Soundstage Radar
@@ -198,7 +200,7 @@ Rectangle {
                         required property int index
                         readonly property var src: root.sources[index] ?? ({
                             index: index, id: index, name: "", azimuth: 0, elevation: 0,
-                            distance: 1, muted: false, color: "transparent"
+                            distance: 1, muted: false, lfe: false, color: "transparent"
                         })
                         readonly property real spread: root.studio.spatialSpread
                         readonly property real effAzRad: Math.max(-Math.PI, Math.min(Math.PI, (src.azimuth * spread) * Math.PI / 180.0))
@@ -238,15 +240,16 @@ Rectangle {
                             id: dragArea
                             anchors.fill: parent
                             hoverEnabled: true
-                            cursorShape: Qt.OpenHandCursor
+                            // LFE carries no direction: it feeds the subwoofer/LFE output directly, so it can't be moved.
+                            cursorShape: node.src.lfe ? Qt.PointingHandCursor : Qt.OpenHandCursor
                             onPressed: mouse => {
                                 root.selectedIndex = node.src.index
-                                cursorShape = Qt.ClosedHandCursor
+                                if (!node.src.lfe) cursorShape = Qt.ClosedHandCursor
                             }
-                            onReleased: cursorShape = Qt.OpenHandCursor
+                            onReleased: cursorShape = node.src.lfe ? Qt.PointingHandCursor : Qt.OpenHandCursor
                             onDoubleClicked: root.studio.setSpatialSourceMuted(node.src.index, !node.src.muted)
                             onPositionChanged: mouse => {
-                                if (!pressed) return
+                                if (!pressed || node.src.lfe) return
                                 const pt = mapToItem(stageBox, mouse.x, mouse.y)
                                 const dx = pt.x - stageBox.cx
                                 const dy = stageBox.cy - pt.y
@@ -262,8 +265,9 @@ Rectangle {
 
                         C.ToolTip.visible: dragArea.containsMouse && !dragArea.pressed
                         C.ToolTip.text: node.src.name
-                            + " · " + Math.round(node.src.azimuth) + "°"
-                            + " · " + node.src.distance.toFixed(1) + " m"
+                            + (node.src.lfe ? " · non-directional"
+                                            : " · " + Math.round(node.src.azimuth) + "°"
+                                              + " · " + node.src.distance.toFixed(1) + " m")
                             + (node.src.muted ? " (muted)" : "")
                     }
                 }
@@ -274,11 +278,21 @@ Rectangle {
                 Layout.fillWidth: true
                 UiText { text: "Layout"; Layout.fillWidth: true }
                 PillComboBox {
+                    // Audio streams offer "Original mix" first: channels at the speakers their stream declares,
+                    // with no added room or widening. It is the default for every opened audio stream.
+                    readonly property bool hasOriginal: root.studio.spatialOriginalMixAvailable
                     implicitWidth: 156
-                    model: ["Stage Arc", "Wide 360°", "Studio Monitors"]
-                    currentIndex: root.studio.spatialPreset
+                    model: hasOriginal ? [root.studio.spatialOriginalMixEdited ? "Original mix (edited)" : "Original mix",
+                                          "Stage Arc", "Wide 360°", "Studio Monitors"]
+                                       : ["Stage Arc", "Wide 360°", "Studio Monitors"]
+                    currentIndex: !hasOriginal ? root.studio.spatialPreset
+                                : (root.studio.spatialOriginalMix ? 0 : root.studio.spatialPreset + 1)
                     Accessible.name: "Spatial layout preset"
-                    onActivated: index => root.studio.spatialPreset = index
+                    onActivated: index => {
+                        if (!hasOriginal) root.studio.spatialPreset = index
+                        else if (index === 0) root.studio.restoreOriginalMix() // Also snaps moved speakers back.
+                        else root.studio.spatialPreset = index - 1
+                    }
                 }
             }
 
@@ -401,7 +415,7 @@ Rectangle {
                 C.Slider {
                     id: elevSlider
                     Layout.fillWidth: true
-                    enabled: root.selectedSource !== null
+                    enabled: root.selectedSource !== null && !root.selectedSource.lfe
                     from: -45
                     to: 60
                     value: root.selectedSource ? root.selectedSource.elevation : 0

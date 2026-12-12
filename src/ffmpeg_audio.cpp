@@ -234,6 +234,7 @@ DecodedAudio parseFfmpegWavStream(const std::vector<std::uint8_t>& bytes) {
             }
             result.channels = readLe16(fmt + 2);
             result.rate = readLe32(fmt + 4);
+            result.channelMask = (formatTag == 0xFFFE && chunkSize >= 24) ? readLe32(fmt + 20) : 0;
             hasFmt = true;
             at = body + chunkSize + (chunkSize & 1u);
         } else if (std::memcmp(chunk, "data", 4) == 0) {

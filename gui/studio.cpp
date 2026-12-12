@@ -650,7 +650,7 @@ void Studio::finishLoad(const LoadOutcome& outcome, std::uint64_t token, bool sw
             const auto seconds = position();
             const auto resume = playing_;
             current_ = outcome.sound;
-            spatialSources_ = buildSpatialSources(*current_, spatialSettings_.preset);
+            spatialSources_ = buildSpatialSources(*current_, spatialSettings_.preset, spatialOriginalMix());
             emit spatialSourcesChanged();
             analyzeAsync();
             watchRollHints();
@@ -680,8 +680,10 @@ void Studio::finishLoad(const LoadOutcome& outcome, std::uint64_t token, bool sw
         return;
     }
     current_ = outcome.sound;
-    spatialSources_ = buildSpatialSources(*current_, spatialSettings_.preset);
+    spatialOriginalMix_ = true; // Every newly opened stream starts as its original mix.
+    spatialSources_ = buildSpatialSources(*current_, spatialSettings_.preset, spatialOriginalMix());
     emit spatialSourcesChanged();
+    emit spatialChanged();
     analyzeAsync();
     setRepeat(hasLoop());
     const auto notice = [this](const std::string& line) {
@@ -705,13 +707,13 @@ void Studio::startAudio() {
     teardownAudio();
     if (!current_ || current_->pcm.empty()) return;
     if (usingSpatial()) {
-        if (spatialSources_.empty()) spatialSources_ = buildSpatialSources(*current_, spatialSettings_.preset);
+        if (spatialSources_.empty()) spatialSources_ = buildSpatialSources(*current_, spatialSettings_.preset, spatialOriginalMix());
         auto engine = std::make_unique<SpatialAudioEngine>();
         engine->setRepeat(repeat_);
         engine->setGain(playbackGain());
         engine->setVolume(volume_);
         QString error;
-        if (engine->prepare(current_, spatialSources_, spatialSettings_, error)) {
+        if (engine->prepare(current_, spatialSources_, spatialSettings(), error)) {
             spatial_ = std::move(engine);
             return;
         }
@@ -957,6 +959,7 @@ QVariantList Studio::spatialSources() const {
             {"name", src.name},
             {"color", src.color},
             {"percussion", src.percussion},
+            {"lfe", src.lfe},
             {"muted", src.muted},
             {"azimuth", src.position.azimuthDeg},
             {"elevation", src.position.elevationDeg},
@@ -981,40 +984,96 @@ void Studio::setSpatialEnabled(bool enabled) {
     }
 }
 
+void Studio::pushSpatialPositions() {
+    if (spatial_) {
+        for (int i = 0; i < static_cast<int>(spatialSources_.size()); ++i) {
+            spatial_->updateSourcePosition(i, spatialSources_[static_cast<std::size_t>(i)].position);
+        }
+    }
+    emit spatialSourcesChanged();
+}
+
+// Leaves the original mix for a user-chosen look: Room and Spread then apply as set. Positions stay put.
+void Studio::leaveOriginalMix() { spatialOriginalMix_ = false; }
+
+bool Studio::spatialOriginalMixEdited() const {
+    if (!spatialOriginalMix()) return false;
+    return std::any_of(spatialSources_.begin(), spatialSources_.end(), [](const SpatialSource& s) {
+        if (s.lfe) return false;
+        const auto& a = s.position;
+        const auto& b = s.layoutPosition;
+        return std::abs(a.azimuthDeg - b.azimuthDeg) > 0.5 || std::abs(a.elevationDeg - b.elevationDeg) > 0.5 ||
+               std::abs(a.distance - b.distance) > 0.01;
+    });
+}
+
+void Studio::restoreOriginalMix() {
+    if (!spatialOriginalMixAvailable()) return;
+    const bool wasOriginal = spatialOriginalMix();
+    spatialOriginalMix_ = true;
+    // Always reapply the stream layout, even when already in Original mix, so moved speakers snap back.
+    if (!spatialSources_.empty()) {
+        applyOriginalLayout(spatialSources_);
+        pushSpatialPositions();
+    }
+    if (!wasOriginal) {
+        if (spatial_) spatial_->updateSettings(spatialSettings());
+        emit spatialChanged();
+    }
+}
+
+void Studio::setSpatialOriginalMix(bool enabled) {
+    if (!spatialOriginalMixAvailable()) return;
+    if (enabled) {
+        restoreOriginalMix();
+        return;
+    }
+    if (!spatialOriginalMix()) return;
+    {
+        leaveOriginalMix();
+        if (current_ && !spatialSources_.empty()) {
+            applySpatialPreset(spatialSources_, current_->kind, spatialSettings_.preset);
+            pushSpatialPositions();
+        }
+    }
+    if (spatial_) spatial_->updateSettings(spatialSettings());
+    emit spatialChanged();
+}
+
 void Studio::setSpatialPreset(int preset) {
     preset = std::clamp(preset, 0, 2);
     const auto next = SpatialPreset(preset);
-    if (next == spatialSettings_.preset) return;
+    if (next == spatialSettings_.preset && !spatialOriginalMix()) return;
     spatialSettings_.preset = next;
     QSettings().setValue("SpatialAudio/preset", preset);
+    const bool wasOriginal = spatialOriginalMix();
+    leaveOriginalMix();
     if (current_ && !spatialSources_.empty()) {
         applySpatialPreset(spatialSources_, current_->kind, next);
-        if (spatial_) {
-            for (int i = 0; i < static_cast<int>(spatialSources_.size()); ++i) {
-                spatial_->updateSourcePosition(i, spatialSources_[static_cast<std::size_t>(i)].position);
-            }
-        }
-        emit spatialSourcesChanged();
+        pushSpatialPositions();
     }
+    if (wasOriginal && spatial_) spatial_->updateSettings(spatialSettings());
     emit spatialChanged();
 }
 
 void Studio::setSpatialRoom(int room) {
     room = std::clamp(room, 0, 3);
     const auto next = SpatialRoom(room);
-    if (next == spatialSettings_.room) return;
+    if (next == spatialSettings().room) return;
+    leaveOriginalMix();
     spatialSettings_.room = next;
     QSettings().setValue("SpatialAudio/room", room);
-    if (spatial_) spatial_->updateSettings(spatialSettings_);
+    if (spatial_) spatial_->updateSettings(spatialSettings());
     emit spatialChanged();
 }
 
 void Studio::setSpatialSpread(double spread) {
     spread = std::clamp(spread, 0.2, 2.0);
-    if (std::abs(spread - spatialSettings_.spread) < 1e-6) return;
+    if (std::abs(spread - spatialSettings().spread) < 1e-6) return;
+    leaveOriginalMix();
     spatialSettings_.spread = spread;
     QSettings().setValue("SpatialAudio/spread", spread);
-    if (spatial_) spatial_->updateSettings(spatialSettings_);
+    if (spatial_) spatial_->updateSettings(spatialSettings());
     emit spatialChanged();
 }
 
@@ -1023,7 +1082,7 @@ void Studio::setSpatialHeadTracking(bool enabled) {
     if (enabled == spatialSettings_.headTracking) return;
     spatialSettings_.headTracking = enabled;
     QSettings().setValue("SpatialAudio/headTracking", enabled);
-    if (spatial_) spatial_->updateSettings(spatialSettings_);
+    if (spatial_) spatial_->updateSettings(spatialSettings());
     emit spatialChanged();
 }
 
@@ -1046,7 +1105,8 @@ void Studio::setSpatialSourceMuted(int index, bool muted) {
 
 void Studio::resetSpatialPositions() {
     if (!current_ || spatialSources_.empty()) return;
-    applySpatialPreset(spatialSources_, current_->kind, spatialSettings_.preset);
+    if (spatialOriginalMix()) applyOriginalLayout(spatialSources_);
+    else applySpatialPreset(spatialSources_, current_->kind, spatialSettings_.preset);
     if (spatial_) {
         for (int i = 0; i < static_cast<int>(spatialSources_.size()); ++i) {
             spatialSources_[static_cast<std::size_t>(i)].muted = false;
@@ -1120,7 +1180,7 @@ void Studio::renderWav(const QUrl& target) {
     const auto sound = current_;
     if (usingSpatial() && !spatialSources_.empty()) {
         const auto sources = spatialSources_;
-        const auto settings = spatialSettings_;
+        const auto settings = spatialSettings();
         runExport(tr("Rendering spatial WAV"), target,
                   [sound, sources, settings] { return exportSpatialWav(*sound, sources, settings); });
         return;

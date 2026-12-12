@@ -10,60 +10,135 @@ namespace {
 
 constexpr double degToRad = 3.14159265358979323846 / 180.0;
 
-QString channelRoleName(unsigned channel, unsigned totalChannels) {
-    if (totalChannels == 1) return QStringLiteral("Mono");
-    if (totalChannels == 2) return channel == 0 ? QStringLiteral("Left") : QStringLiteral("Right");
-    if (totalChannels == 3) {
-        constexpr const char* names[] = {"Left", "Right", "Center"};
-        return QString::fromLatin1(names[channel]);
+// Channel beds are mixed for an equidistant speaker ring; every speaker sits at the same radius so distance
+// attenuation never changes the balance the mix engineer set.
+constexpr double bedRadius = spatialBedRadius;
+constexpr double heightElevation = 35.0; // ITU-R BS.2051 upper layer (30..55 degrees).
+
+struct SpeakerSlot {
+    QString name;
+    SpatialPosition position;
+    bool lfe = false;
+};
+
+// WAVE_FORMAT_EXTENSIBLE speaker bits (also ffmpeg's native channel order).
+enum SpeakerBit : std::uint32_t {
+    FL = 1u << 0, FR = 1u << 1, FC = 1u << 2, LFE = 1u << 3, BL = 1u << 4, BR = 1u << 5,
+    FLC = 1u << 6, FRC = 1u << 7, BC = 1u << 8, SL = 1u << 9, SR = 1u << 10, TC = 1u << 11,
+    TFL = 1u << 12, TFC = 1u << 13, TFR = 1u << 14, TBL = 1u << 15, TBC = 1u << 16, TBR = 1u << 17,
+    KnownSpeakers = (1u << 18) - 1u,
+};
+
+// ffmpeg's default layout for a channel count (av_channel_layout_default), used when a stream declares none.
+std::uint32_t defaultMask(unsigned channels) {
+    switch (channels) {
+    case 1: return FC;
+    case 2: return FL | FR;
+    case 3: return FL | FR | FC;
+    case 4: return FL | FR | BL | BR;                         // quad
+    case 5: return FL | FR | FC | BL | BR;                    // 5.0
+    case 6: return FL | FR | FC | LFE | SL | SR;              // 5.1(side)
+    case 7: return FL | FR | FC | LFE | BC | SL | SR;         // 6.1
+    case 8: return FL | FR | FC | LFE | BL | BR | SL | SR;    // 7.1
+    default: return 0;
     }
-    if (totalChannels == 4) {
-        constexpr const char* names[] = {"Front Left", "Front Right", "Rear Left", "Rear Right"};
-        return QString::fromLatin1(names[channel]);
-    }
-    if (totalChannels == 6) {
-        constexpr const char* names[] = {"Front Left", "Front Right", "Center", "LFE", "Surround Left", "Surround Right"};
-        return QString::fromLatin1(names[channel]);
-    }
-    if (totalChannels == 8) {
-        constexpr const char* names[] = {"Front Left", "Front Right", "Center", "LFE",
-                                         "Back Left",  "Back Right",  "Side Left", "Side Right"};
-        return QString::fromLatin1(names[channel]);
-    }
-    return QStringLiteral("Channel %1").arg(channel + 1);
 }
 
-SpatialPosition surroundPosition(unsigned channel, unsigned totalChannels, SpatialPreset preset) {
-    if (totalChannels == 1) return {0.0, 0.0, 1.6};
-    if (totalChannels == 2) {
-        const double angle = preset == SpatialPreset::Wide360 ? 60.0
-                             : preset == SpatialPreset::StudioMonitors ? 30.0
-                             : 40.0;
-        const double dist = preset == SpatialPreset::StudioMonitors ? 1.5 : 1.7;
-        return {channel == 0 ? -angle : angle, 0.0, dist};
+int popcount(std::uint32_t v) {
+    int n = 0;
+    for (; v; v &= v - 1) ++n;
+    return n;
+}
+
+// Maps each channel to the speaker its stream declares, at ITU-R BS.775 / BS.2051 reference angles. A lone pair of
+// surrounds (5.1 "side" or "back") sits at the 5.1 surround angle of +-110; with both pairs present (7.1) the sides
+// move to +-90 and the backs to +-150.
+std::vector<SpeakerSlot> speakerLayout(unsigned channels, std::uint32_t mask) {
+    std::vector<SpeakerSlot> speakers;
+    if (channels == 0) return speakers;
+    mask &= KnownSpeakers;
+    if (popcount(mask) != int(channels)) mask = defaultMask(channels);
+    if (mask == 0) {
+        for (unsigned c = 0; c < channels; ++c) {
+            const double t = static_cast<double>(c) / static_cast<double>(channels);
+            speakers.push_back({QStringLiteral("Channel %1").arg(c + 1), {-180.0 + t * 360.0, 0.0, bedRadius}, false});
+        }
+        return speakers;
     }
-    if (totalChannels == 3) {
-        constexpr double az[] = {-35.0, 35.0, 0.0};
-        return {az[channel], 0.0, 1.8};
+
+    const bool sides = (mask & (SL | SR)) != 0;
+    const bool backs = (mask & (BL | BR)) != 0;
+    const bool bothPairs = sides && backs;
+    const bool stereo = mask == (FL | FR);
+    for (unsigned bit = 0; bit < 18; ++bit) {
+        if (!(mask & (1u << bit))) continue;
+        SpeakerSlot slot;
+        slot.position.distance = bedRadius;
+        const auto set = [&](const char* name, double az, double el = 0.0) {
+            slot.name = QString::fromLatin1(name);
+            slot.position.azimuthDeg = az;
+            slot.position.elevationDeg = el;
+        };
+        switch (1u << bit) {
+        case FL: set(stereo ? "Left" : "Front Left", -30.0); break;
+        case FR: set(stereo ? "Right" : "Front Right", 30.0); break;
+        case FC: set(channels == 1 ? "Mono" : "Center", 0.0); break;
+        case LFE: set("LFE", 0.0); slot.lfe = true; break;
+        case BL: bothPairs ? set("Back Left", -150.0) : set("Surround Left", -110.0); break;
+        case BR: bothPairs ? set("Back Right", 150.0) : set("Surround Right", 110.0); break;
+        case FLC: set("Front Left Center", -15.0); break;
+        case FRC: set("Front Right Center", 15.0); break;
+        case BC: set("Back Center", 180.0); break;
+        case SL: bothPairs ? set("Side Left", -90.0) : set("Surround Left", -110.0); break;
+        case SR: bothPairs ? set("Side Right", 90.0) : set("Surround Right", 110.0); break;
+        case TC: set("Top Center", 0.0, 85.0); break;
+        case TFL: set("Top Front Left", -30.0, heightElevation); break;
+        case TFC: set("Top Front Center", 0.0, heightElevation); break;
+        case TFR: set("Top Front Right", 30.0, heightElevation); break;
+        case TBL: set("Top Back Left", -135.0, heightElevation); break;
+        case TBC: set("Top Back Center", 180.0, heightElevation); break;
+        case TBR: set("Top Back Right", 135.0, heightElevation); break;
+        }
+        speakers.push_back(std::move(slot));
     }
-    if (totalChannels == 4) {
-        constexpr double az[] = {-45.0, 45.0, -135.0, 135.0};
-        return {az[channel], 0.0, 1.8};
+    return speakers;
+}
+
+// Stereo placement for the creative Layout presets (the original mix uses the +-30 degree reference pair).
+SpatialPosition stereoPresetPosition(unsigned channel, SpatialPreset preset) {
+    const double angle = preset == SpatialPreset::Wide360 ? 60.0
+                         : preset == SpatialPreset::StudioMonitors ? 30.0
+                         : 40.0;
+    const double dist = preset == SpatialPreset::StudioMonitors ? 1.5 : 1.7;
+    return {channel == 0 ? -angle : angle, 0.0, dist};
+}
+
+// Builds one source per channel of an interleaved PCM buffer, placed per `mask` (or a preset for plain stereo).
+void addChannelSources(std::vector<SpatialSource>& sources,
+                       const std::int16_t* samples,
+                       std::uint64_t frames,
+                       unsigned channels,
+                       std::uint32_t mask,
+                       SpatialPreset preset,
+                       bool originalMix,
+                       bool stemColors) {
+    const auto speakers = speakerLayout(channels, mask);
+    sources.reserve(sources.size() + speakers.size());
+    for (unsigned c = 0; c < speakers.size(); ++c) {
+        SpatialSource src;
+        src.id = c;
+        src.name = speakers[c].name;
+        src.color = stemColors ? trackColor(c)
+                               : (c == 0 ? QColor(QStringLiteral("#6fe3d4")) : QColor(QStringLiteral("#ffd15c")));
+        src.lfe = speakers[c].lfe;
+        src.layoutPosition = speakers[c].position;
+        src.position = (channels == 2 && !originalMix) ? stereoPresetPosition(c, preset) : src.layoutPosition;
+        src.samples = samples;
+        src.frames = frames;
+        src.stride = channels;
+        src.offset = c;
+        sources.push_back(std::move(src));
     }
-    if (totalChannels == 6) {
-        constexpr double az[] = {-30.0, 30.0, 0.0, 0.0, -110.0, 110.0};
-        constexpr double el[] = {0.0, 0.0, 0.0, -15.0, 0.0, 0.0};
-        constexpr double d[] = {1.8, 1.8, 1.7, 1.6, 1.9, 1.9};
-        return {az[channel], el[channel], d[channel]};
-    }
-    if (totalChannels == 8) {
-        constexpr double az[] = {-30.0, 30.0, 0.0, 0.0, -150.0, 150.0, -90.0, 90.0};
-        constexpr double el[] = {0.0, 0.0, 0.0, -15.0, 0.0, 0.0, 0.0, 0.0};
-        constexpr double d[] = {1.8, 1.8, 1.7, 1.6, 2.0, 2.0, 1.85, 1.85};
-        return {az[channel], el[channel], d[channel]};
-    }
-    const double t = static_cast<double>(channel) / static_cast<double>(totalChannels);
-    return {-180.0 + t * 360.0, 0.0, 1.9};
 }
 
 void positionMidiSources(std::vector<SpatialSource>& sources, SpatialPreset preset) {
@@ -134,7 +209,7 @@ SpatialCartesian toCartesian(const SpatialPosition& pos, double spread) {
     };
 }
 
-std::vector<SpatialSource> buildSpatialSources(const LoadedSound& sound, SpatialPreset preset) {
+std::vector<SpatialSource> buildSpatialSources(const LoadedSound& sound, SpatialPreset preset, bool originalMix) {
     std::vector<SpatialSource> sources;
     if (sound.kind == MediaKind::Midi) {
         if (!sound.midiStems.empty()) {
@@ -152,58 +227,23 @@ std::vector<SpatialSource> buildSpatialSources(const LoadedSound& sound, Spatial
                 sources.push_back(std::move(src));
             }
             positionMidiSources(sources, preset);
+            for (auto& src : sources) src.layoutPosition = src.position;
             return sources;
         }
         // Fallback if stems weren't populated: treat stereo PCM as L/R virtual monitors.
-        const std::uint64_t frames = sound.pcm.size() / 2;
-        for (unsigned c = 0; c < 2; ++c) {
-            SpatialSource src;
-            src.id = c;
-            src.name = channelRoleName(c, 2);
-            src.color = c == 0 ? QColor(QStringLiteral("#6fe3d4")) : QColor(QStringLiteral("#ffd15c"));
-            src.position = surroundPosition(c, 2, preset);
-            src.samples = sound.pcm.data();
-            src.frames = frames;
-            src.stride = 2;
-            src.offset = c;
-            sources.push_back(std::move(src));
-        }
+        addChannelSources(sources, sound.pcm.data(), sound.pcm.size() / 2, 2, 0, preset, false, false);
         return sources;
     }
 
     if (sound.decoded && sound.decoded->channels > 0 && !sound.decoded->pcm.empty()) {
         const unsigned ch = sound.decoded->channels;
-        const std::uint64_t frames = sound.decoded->pcm.size() / ch;
-        sources.reserve(ch);
-        for (unsigned c = 0; c < ch; ++c) {
-            SpatialSource src;
-            src.id = c;
-            src.name = channelRoleName(c, ch);
-            src.color = trackColor(c);
-            src.position = surroundPosition(c, ch, preset);
-            src.samples = sound.decoded->pcm.data();
-            src.frames = frames;
-            src.stride = ch;
-            src.offset = c;
-            sources.push_back(std::move(src));
-        }
+        addChannelSources(sources, sound.decoded->pcm.data(), sound.decoded->pcm.size() / ch, ch,
+                          sound.decoded->channelMask, preset, originalMix, true);
         return sources;
     }
 
     if (!sound.pcm.empty()) {
-        const std::uint64_t frames = sound.pcm.size() / 2;
-        for (unsigned c = 0; c < 2; ++c) {
-            SpatialSource src;
-            src.id = c;
-            src.name = channelRoleName(c, 2);
-            src.color = trackColor(c);
-            src.position = surroundPosition(c, 2, preset);
-            src.samples = sound.pcm.data();
-            src.frames = frames;
-            src.stride = 2;
-            src.offset = c;
-            sources.push_back(std::move(src));
-        }
+        addChannelSources(sources, sound.pcm.data(), sound.pcm.size() / 2, 2, 0, preset, originalMix, true);
     }
     return sources;
 }
@@ -218,10 +258,15 @@ void applySpatialPreset(std::vector<SpatialSource>& sources, MediaKind kind, Spa
             return;
         }
     }
+    // Plain stereo follows the preset; multichannel beds always keep the speaker layout their stream declares.
     const auto count = static_cast<unsigned>(sources.size());
     for (unsigned i = 0; i < count; ++i) {
-        sources[i].position = surroundPosition(i, count, preset);
+        sources[i].position = count == 2 ? stereoPresetPosition(i, preset) : sources[i].layoutPosition;
     }
+}
+
+void applyOriginalLayout(std::vector<SpatialSource>& sources) {
+    for (auto& src : sources) src.position = src.layoutPosition;
 }
 
 #ifndef Q_OS_MACOS
@@ -254,6 +299,11 @@ double SpatialAudioEngine::audibleFrame() const noexcept { return 0.0; }
 double SpatialAudioEngine::guard() const noexcept { return 1.0; }
 bool SpatialAudioEngine::renderOffline(const LoadedSound&, const std::vector<SpatialSource>&,
                                        const SpatialSettings&, double, std::vector<std::int16_t>&, QString& error) {
+    error = QStringLiteral("Spatial audio rendering requires macOS AVFoundation.");
+    return false;
+}
+bool SpatialAudioEngine::renderOfflineSurround(const LoadedSound&, const std::vector<SpatialSource>&,
+                                               const SpatialSettings&, double, std::vector<float>&, QString& error) {
     error = QStringLiteral("Spatial audio rendering requires macOS AVFoundation.");
     return false;
 }

@@ -110,6 +110,50 @@ int main(int argc, char** argv) {
                     surroundSources[4].name == "Surround Left",
                 "5.1 channels map to surround speaker roles");
 
+    // 3b. Speaker placement follows the channel layout the stream declares.
+    {
+        const auto layoutFor = [&](std::uint32_t mask, unsigned channels) {
+            auto snd = std::make_shared<LoadedSound>();
+            snd->kind = MediaKind::Audio;
+            snd->rate = 48000;
+            auto pcm = std::make_shared<DecodedAudio>();
+            pcm->rate = 48000;
+            pcm->channels = channels;
+            pcm->frames = 4;
+            pcm->channelMask = mask;
+            pcm->pcm.assign(std::size_t(4) * channels, 0);
+            snd->decoded = pcm;
+            return std::make_pair(snd, buildSpatialSources(*snd, SpatialPreset::StageArc, true));
+        };
+        const auto [snd71, s71] = layoutFor(0x63F, 8); // 7.1: FL FR FC LFE BL BR SL SR
+        ok &= check(s71.size() == 8 && near(s71[4].position.azimuthDeg, -150.0) &&
+                        near(s71[6].position.azimuthDeg, -90.0) && s71[6].name == "Side Left",
+                    "7.1 places backs at 150 and sides at 90 degrees");
+        const auto [snd51b, s51b] = layoutFor(0x3F, 6); // 5.1(back): FL FR FC LFE BL BR
+        ok &= check(s51b.size() == 6 && near(s51b[4].position.azimuthDeg, -110.0) && s51b[4].name == "Surround Left" &&
+                        s51b[3].lfe,
+                    "5.1(back) surrounds sit at the 110 degree surround angle");
+        const auto [snd50, s50] = layoutFor(0x607, 5); // 5.0(side): no LFE, so channel 3 is a surround
+        ok &= check(s50.size() == 5 && !s50[3].lfe && near(s50[3].position.azimuthDeg, -110.0),
+                    "LFE detection comes from the layout, not the channel index");
+        const auto [sndTop, sTop] = layoutFor(0x60F | 0x1000 | 0x4000, 8); // 5.1.2 with top front pair
+        ok &= check(sTop.size() == 8 && sTop[6].position.elevationDeg > 20.0, "height channels are elevated");
+        const auto [sndBad, sBad] = layoutFor(0x3, 6); // Mask disagrees with channel count: default 5.1 layout.
+        ok &= check(sBad.size() == 6 && sBad[3].lfe, "mismatched mask falls back to the default layout");
+
+        const auto [sndSt, stOriginal] = layoutFor(0x3, 2);
+        ok &= check(near(stOriginal[0].position.azimuthDeg, -30.0) && stOriginal[0].name == "Left",
+                    "original-mix stereo uses the 30 degree reference pair");
+        auto stPreset = buildSpatialSources(*sndSt, SpatialPreset::Wide360, false);
+        ok &= check(near(stPreset[0].position.azimuthDeg, -60.0), "creative presets still widen stereo");
+        applyOriginalLayout(stPreset);
+        ok &= check(near(stPreset[0].position.azimuthDeg, -30.0), "applyOriginalLayout restores the stream layout");
+
+        const auto orig = originalMixSettings({SpatialPreset::Wide360, SpatialRoom::Cathedral, 1.8, true});
+        ok &= check(orig.room == SpatialRoom::Dry && near(orig.spread, 1.0) && orig.headTracking,
+                    "original mix adds no room or widening");
+    }
+
 #ifdef __APPLE__
     // 4. macOS AVFoundation offline & live engine verification.
     ok &= check(SpatialAudioEngine::isSupported(), "AVFoundation spatial audio is supported on macOS");
@@ -170,6 +214,75 @@ int main(int argc, char** argv) {
     const auto decodedWav = decodePcmWav(wavExport.bytes);
     ok &= check(decodedWav.channels == 2 && decodedWav.rate == 44100 && decodedWav.pcm.size() == midiSound->pcm.size(),
                 "exportSpatialWav produces valid stereo WAV matching frame count");
+
+    // 5.1 beds must reach the speaker feed with their original panning: each input channel lands in its own output
+    // channel (identity routing), LFE goes only to the LFE slot, and room reverb never drowns the direct sound.
+    {
+        auto bed = std::make_shared<LoadedSound>();
+        bed->kind = MediaKind::Audio;
+        bed->rate = 48000;
+        bed->sourceChannels = 6;
+        auto bedPcm = std::make_shared<DecodedAudio>();
+        bedPcm->rate = 48000;
+        bedPcm->channels = 6;
+        bedPcm->frames = 24000;
+        bedPcm->pcm.assign(std::size_t(bedPcm->frames) * 6, 0);
+        bed->decoded = bedPcm;
+        auto bedSources = buildSpatialSources(*bed, SpatialPreset::StageArc);
+        ok &= check(bedSources.size() == 6 && bedSources[3].lfe && !bedSources[2].lfe, "5.1 bed flags LFE channel");
+        ok &= check(std::all_of(bedSources.begin(), bedSources.end(),
+                                [&](const SpatialSource& s) { return near(s.position.distance, bedSources[0].position.distance); }),
+                    "5.1 bed speakers are equidistant");
+
+        const char* names[] = {"L", "R", "C", "LFE", "Ls", "Rs"};
+        for (const auto room : {SpatialRoom::Dry, SpatialRoom::Room}) {
+            SpatialSettings bedSettings;
+            bedSettings.room = room;
+            for (unsigned in = 0; in < 6; ++in) {
+                std::fill(bedPcm->pcm.begin(), bedPcm->pcm.end(), std::int16_t(0));
+                std::uint32_t seed = 12345;
+                for (std::uint32_t f = 0; f < bedPcm->frames; ++f) {
+                    seed = seed * 1664525u + 1013904223u;
+                    // LFE content is band-limited in real mixes; a 60 Hz tone keeps the check meaningful.
+                    const double v = in == 3 ? std::sin(2.0 * 3.14159265 * 60.0 * f / 48000.0)
+                                             : (double(seed >> 8) / double(1u << 24) - 0.5);
+                    bedPcm->pcm[std::size_t(f) * 6 + in] = std::int16_t(8000.0 * v);
+                }
+                std::vector<float> out;
+                if (!check(SpatialAudioEngine::renderOfflineSurround(*bed, bedSources, bedSettings, 1.0, out, err),
+                           "5.1 offline surround render succeeds")) {
+                    ok = false;
+                    break;
+                }
+                double energy[6] = {};
+                for (std::size_t i = 0; i + 5 < out.size(); i += 6) {
+                    for (unsigned c = 0; c < 6; ++c) energy[c] += double(out[i + c]) * out[i + c];
+                }
+                if (room == SpatialRoom::Dry) {
+                    // Original-mix levels: every channel, LFE included, leaves at the level it entered.
+                    double inEnergy = 0.0;
+                    for (std::uint32_t f = 0; f < bedPcm->frames; ++f) {
+                        const double v = bedPcm->pcm[std::size_t(f) * 6 + in] / 32768.0;
+                        inEnergy += v * v;
+                    }
+                    const double gainDb = 10.0 * std::log10((energy[in] + 1e-20) / (inEnergy + 1e-20));
+                    if (std::abs(gainDb) > 0.5) std::cerr << "  " << names[in] << " gain " << gainDb << " dB\n";
+                    ok &= check(std::abs(gainDb) <= 0.5, "5.1 channel keeps its mixed level");
+                }
+                double worstLeak = 0.0;
+                for (unsigned c = 0; c < 6; ++c) {
+                    if (c != in) worstLeak = std::max(worstLeak, energy[c]);
+                }
+                const double isolationDb = 10.0 * std::log10((energy[in] + 1e-20) / (worstLeak + 1e-20));
+                const double minIsolation = room == SpatialRoom::Dry ? 40.0 : 9.0;
+                if (isolationDb < minIsolation) {
+                    std::cerr << "  " << names[in] << " isolation " << isolationDb << " dB (room "
+                              << int(room) << ")\n";
+                }
+                ok &= check(isolationDb >= minIsolation, "5.1 channel stays in its own speaker");
+            }
+        }
+    }
 
     // Live SpatialAudioEngine prepare/seek/audibleFrame checks.
     SpatialAudioEngine liveEngine;

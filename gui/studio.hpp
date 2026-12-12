@@ -99,6 +99,10 @@ class Studio : public QObject {
     Q_PROPERTY(int spatialPreset READ spatialPreset WRITE setSpatialPreset NOTIFY spatialChanged)
     Q_PROPERTY(int spatialRoom READ spatialRoom WRITE setSpatialRoom NOTIFY spatialChanged)
     Q_PROPERTY(double spatialSpread READ spatialSpread WRITE setSpatialSpread NOTIFY spatialChanged)
+    Q_PROPERTY(bool spatialOriginalMix READ spatialOriginalMix WRITE setSpatialOriginalMix NOTIFY spatialChanged)
+    Q_PROPERTY(bool spatialOriginalMixAvailable READ spatialOriginalMixAvailable NOTIFY spatialChanged)
+    // True while in Original mix but with speakers moved away from the stream layout.
+    Q_PROPERTY(bool spatialOriginalMixEdited READ spatialOriginalMixEdited NOTIFY spatialSourcesChanged)
     Q_PROPERTY(bool spatialHeadTracking READ spatialHeadTracking WRITE setSpatialHeadTracking NOTIFY spatialChanged)
     Q_PROPERTY(bool spatialHeadTrackingSupported READ spatialHeadTrackingSupported CONSTANT)
     Q_PROPERTY(QVariantList spatialSources READ spatialSources NOTIFY spatialSourcesChanged)
@@ -192,15 +196,26 @@ public:
     void setSpatialEnabled(bool enabled);
     int spatialPreset() const { return int(spatialSettings_.preset); }
     void setSpatialPreset(int preset);
-    int spatialRoom() const { return int(spatialSettings_.room); }
+    int spatialRoom() const { return int(spatialSettings().room); }
     void setSpatialRoom(int room);
-    double spatialSpread() const { return spatialSettings_.spread; }
+    double spatialSpread() const { return spatialSettings().spread; }
     void setSpatialSpread(double spread);
+    // Original mix (the default for audio streams): every channel at the speaker its stream's channel layout
+    // declares, with no added room or widening. Changing Layout, Room or Spread leaves it.
+    bool spatialOriginalMixAvailable() const { return current_ && current_->kind != MediaKind::Midi; }
+    bool spatialOriginalMix() const { return spatialOriginalMix_ && spatialOriginalMixAvailable(); }
+    void setSpatialOriginalMix(bool enabled);
+    bool spatialOriginalMixEdited() const;
+    // Enters Original mix and puts every speaker back where the stream declares it.
+    Q_INVOKABLE void restoreOriginalMix();
     bool spatialHeadTracking() const { return spatialSettings_.headTracking; }
     void setSpatialHeadTracking(bool enabled);
     bool spatialHeadTrackingSupported() const { return SpatialAudioEngine::isHeadTrackingSupported(); }
     QVariantList spatialSources() const;
-    const SpatialSettings& spatialSettings() const { return spatialSettings_; }
+    // Settings the engine and exports use (the original mix overrides Room and Spread).
+    SpatialSettings spatialSettings() const {
+        return spatialOriginalMix() ? originalMixSettings(spatialSettings_) : spatialSettings_;
+    }
     const std::vector<SpatialSource>& spatialSourceList() const { return spatialSources_; }
 
     Q_INVOKABLE void setSpatialSourcePosition(int index, double azimuth, double elevation, double distance);
@@ -343,6 +358,9 @@ private:
     std::unique_ptr<QAudioSink> sink_;
     bool spatialEnabled_ = false;
     SpatialSettings spatialSettings_;
+    bool spatialOriginalMix_ = true;
+    void pushSpatialPositions();
+    void leaveOriginalMix();
     std::vector<SpatialSource> spatialSources_;
     std::unique_ptr<SpatialAudioEngine> spatial_;
     struct AudioTrace;

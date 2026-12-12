@@ -20,6 +20,12 @@ namespace audioroll::gui {
 namespace {
 
 constexpr AVAudioChannelCount liveSurroundChannels = 6; // 5.1 (L, R, C, LFE, Ls, Rs)
+constexpr AVAudioChannelCount lfeOutputChannel = 3;     // LFE slot in kAudioChannelLayoutTag_MPEG_5_1_A
+
+enum class GraphOutput {
+    Surround51, // 5.1 speaker feed (live playback via AVSampleBufferAudioRenderer).
+    Binaural,   // HRTF stereo (exports).
+};
 constexpr AVAudioFrameCount liveChunkFrames = 1024;
 
 struct QuantumSlice {
@@ -130,22 +136,34 @@ struct SharedPlaybackState {
     }
 };
 
-AVAudioSourceNode* makeSourceNode(AVAudioFormat* monoFormat,
+// Renders source `nodeIndex` into a deinterleaved `format`. Channel 0 receives the signal; with `channelGains`,
+// each output channel c receives signal * channelGains[c] instead (used to route LFE into specific outputs).
+AVAudioSourceNode* makeSourceNode(AVAudioFormat* format,
                                   std::shared_ptr<SharedPlaybackState> state,
-                                  std::size_t nodeIndex) {
+                                  std::size_t nodeIndex,
+                                  std::vector<float> channelGains = {}) {
     std::shared_ptr<SharedPlaybackState> ownedState = std::move(state);
     return [[AVAudioSourceNode alloc]
-        initWithFormat:monoFormat
+        initWithFormat:format
            renderBlock:^OSStatus(BOOL* isSilence, const AudioTimeStamp*, AVAudioFrameCount frameCount,
                                  AudioBufferList* outputData) {
                const QuantumSlice slice = ownedState->acquireSlice(nodeIndex, frameCount);
                float* out = static_cast<float*>(outputData->mBuffers[0].mData);
                if (!out || frameCount == 0) return noErr;
 
+               const auto silenceExtraBuffers = [&] {
+                   for (UInt32 b = 1; b < outputData->mNumberBuffers; ++b) {
+                       if (outputData->mBuffers[b].mData) {
+                           std::memset(outputData->mBuffers[b].mData, 0, frameCount * sizeof(float));
+                       }
+                   }
+               };
+
                const auto& meta = *ownedState->metas[nodeIndex];
                if (meta.muted.load(std::memory_order_relaxed) || !meta.samples || meta.frames == 0) {
                    *isSilence = YES;
                    std::memset(out, 0, frameCount * sizeof(float));
+                   silenceExtraBuffers();
                    return noErr;
                }
 
@@ -159,6 +177,7 @@ AVAudioSourceNode* makeSourceNode(AVAudioFormat* monoFormat,
                if (!canLoop && pos >= totalFrames) {
                    *isSilence = YES;
                    std::memset(out, 0, frameCount * sizeof(float));
+                   silenceExtraBuffers();
                    return noErr;
                }
 
@@ -193,6 +212,17 @@ AVAudioSourceNode* makeSourceNode(AVAudioFormat* monoFormat,
                    const float nextGuard = currentGuard * (0.96f / peak);
                    if (nextGuard < currentGuard) ownedState->guard.store(nextGuard, std::memory_order_relaxed);
                }
+               if (channelGains.empty()) {
+                   silenceExtraBuffers();
+               } else {
+                   // Fan the signal (rendered into buffer 0) out to every channel by its gain; buffer 0 last.
+                   for (UInt32 b = outputData->mNumberBuffers; b-- > 0;) {
+                       auto* dst = static_cast<float*>(outputData->mBuffers[b].mData);
+                       if (!dst) continue;
+                       const float g = b < channelGains.size() ? channelGains[b] : 0.0f;
+                       for (AVAudioFrameCount i = 0; i < frameCount; ++i) dst[i] = out[i] * g;
+                   }
+               }
                *isSilence = (peak == 0.0f) ? YES : NO;
                return noErr;
            }];
@@ -212,15 +242,17 @@ void configureEnvironment(AVAudioEnvironmentNode* env,
                           NSArray<AVAudioSourceNode*>* nodes,
                           const std::vector<SpatialSource>& sources,
                           const SpatialSettings& settings,
-                          bool offline) {
-    // Live mode renders 5.1 surround into AVSampleBufferAudioRenderer so macOS AirPods Spatial Audio engages natively.
-    // Offline mode renders binaural HRTFHQ stereo directly into WAV/MP4 exports.
-    env.outputType = offline ? AVAudioEnvironmentOutputTypeHeadphones : AVAudioEnvironmentOutputTypeExternalSpeakers;
+                          GraphOutput output) {
+    // Surround mode renders a 5.1 speaker feed into AVSampleBufferAudioRenderer so macOS Spatial Audio virtualises it
+    // natively. Binaural mode renders HRTFHQ stereo directly into WAV/MP4 exports.
+    const bool binaural = output == GraphOutput::Binaural;
+    env.outputType = binaural ? AVAudioEnvironmentOutputTypeHeadphones : AVAudioEnvironmentOutputTypeExternalSpeakers;
     env.listenerPosition = AVAudioMake3DPoint(0.0f, 0.0f, 0.0f);
     env.listenerVectorOrientation =
         AVAudioMake3DVectorOrientation(AVAudioMake3DVector(0.0f, 0.0f, -1.0f), AVAudioMake3DVector(0.0f, 1.0f, 0.0f));
     env.distanceAttenuationParameters.distanceAttenuationModel = AVAudioEnvironmentDistanceAttenuationModelInverse;
-    env.distanceAttenuationParameters.referenceDistance = 1.5f;
+    // Unity gain at the bed radius: a 5.1/7.1 bed keeps its mixed levels, matching the unattenuated LFE bypass.
+    env.distanceAttenuationParameters.referenceDistance = static_cast<float>(spatialBedRadius);
     env.distanceAttenuationParameters.rolloffFactor = 0.55f;
 
     switch (settings.room) {
@@ -245,9 +277,14 @@ void configureEnvironment(AVAudioEnvironmentNode* env,
     }
 
     const float blend = reverbBlendFor(settings.room);
-    const auto algo = offline ? AVAudio3DMixingRenderingAlgorithmHRTFHQ : AVAudio3DMixingRenderingAlgorithmSoundField;
+    // Surround output must use Auto (vector-based amplitude panning across the 5.1 speakers): a source at a speaker
+    // angle lands only in that speaker, so a 5.1 bed passes through with its original panning intact. SoundField
+    // renders no direct sound at all into a 5.1 layout (only the reverb send survives), which smeared every mix
+    // into a diffuse, directionless wash.
+    const auto algo = binaural ? AVAudio3DMixingRenderingAlgorithmHRTFHQ : AVAudio3DMixingRenderingAlgorithmAuto;
     const NSUInteger count = std::min<NSUInteger>(nodes.count, sources.size());
     for (NSUInteger i = 0; i < count; ++i) {
+        if (sources[i].lfe) continue; // Routed directly to the main mixer, not through the environment.
         AVAudioSourceNode* node = nodes[i];
         const auto cart = toCartesian(sources[i].position, settings.spread);
         node.position = AVAudioMake3DPoint(cart.x, cart.y, cart.z);
@@ -298,6 +335,49 @@ bool connectNodes(AVAudioEngine* engine, AVAudioNode* src, AVAudioNode* dst, AVA
     [engine connect:src to:dst format:format];
 #pragma clang diagnostic pop
     return true;
+}
+
+// Attaches one node per source: positional sources feed `env`, LFE sources bypass it and feed the main mixer
+// directly (the LFE output slot for 5.1, both ears at -3 dB for binaural). Connects env -> mainMixer -> output.
+NSMutableArray<AVAudioSourceNode*>* buildSpatialGraph(AVAudioEngine* engine,
+                                                      AVAudioEnvironmentNode* env,
+                                                      const std::shared_ptr<SharedPlaybackState>& state,
+                                                      const std::vector<SpatialSource>& sources,
+                                                      AVAudioFormat* outputFormat,
+                                                      AVAudioFormat* monoFormat,
+                                                      GraphOutput output,
+                                                      QString& error) {
+    NSMutableArray<AVAudioSourceNode*>* nodes = [NSMutableArray arrayWithCapacity:sources.size()];
+    for (std::size_t i = 0; i < sources.size(); ++i) {
+        AVAudioSourceNode* node = nil;
+        if (sources[i].lfe) {
+            std::vector<float> gains(outputFormat.channelCount, 0.0f);
+            if (output == GraphOutput::Surround51) {
+                if (lfeOutputChannel < gains.size()) gains[lfeOutputChannel] = 1.0f;
+            } else {
+                for (auto& g : gains) g = 0.70710678f;
+            }
+            node = makeSourceNode(outputFormat, state, i, std::move(gains));
+            [engine attachNode:node];
+            if (!connectNodes(engine, node, engine.mainMixerNode, 0, engine.mainMixerNode.nextAvailableInputBus,
+                              outputFormat, error)) {
+                return nil;
+            }
+        } else {
+            node = makeSourceNode(monoFormat, state, i);
+            [engine attachNode:node];
+            if (!connectNodes(engine, node, env, 0, env.nextAvailableInputBus, monoFormat, error)) {
+                return nil;
+            }
+        }
+        [nodes addObject:node];
+    }
+    if (!connectNodes(engine, env, engine.mainMixerNode, 0, engine.mainMixerNode.nextAvailableInputBus, outputFormat,
+                      error) ||
+        !connectNodes(engine, engine.mainMixerNode, engine.outputNode, outputFormat, error)) {
+        return nil;
+    }
+    return nodes;
 }
 
 struct LiveSession {
@@ -553,21 +633,11 @@ bool SpatialAudioEngine::prepare(const std::shared_ptr<const LoadedSound>& sound
         AVAudioEnvironmentNode* env = [[AVAudioEnvironmentNode alloc] init];
         [engine attachNode:env];
 
-        NSMutableArray<AVAudioSourceNode*>* nodes = [NSMutableArray arrayWithCapacity:sources.size()];
-        for (std::size_t i = 0; i < sources.size(); ++i) {
-            AVAudioSourceNode* node = makeSourceNode(monoFormat, state, i);
-            [engine attachNode:node];
-            if (!connectNodes(engine, node, env, 0, env.nextAvailableInputBus, monoFormat, error)) {
-                return false;
-            }
-            [nodes addObject:node];
-        }
-        if (!connectNodes(engine, env, engine.mainMixerNode, deinterleaved51, error) ||
-            !connectNodes(engine, engine.mainMixerNode, engine.outputNode, deinterleaved51, error)) {
-            return false;
-        }
+        NSMutableArray<AVAudioSourceNode*>* nodes = buildSpatialGraph(engine, env, state, sources, deinterleaved51,
+                                                                      monoFormat, GraphOutput::Surround51, error);
+        if (!nodes) return false;
 
-        configureEnvironment(env, nodes, sources, settings, /*offline=*/false);
+        configureEnvironment(env, nodes, sources, settings, GraphOutput::Surround51);
         env.outputVolume = 1.0f;
         [engine prepare];
         if (![engine startAndReturnError:&nsErr]) {
@@ -725,7 +795,7 @@ void SpatialAudioEngine::updateSettings(const SpatialSettings& settings) {
         @autoreleasepool {
             std::lock_guard renderLock(impl_->session->renderMutex);
             configureEnvironment(impl_->session->environment, impl_->session->sourceNodes, impl_->sources, settings,
-                                 /*offline=*/false);
+                                 GraphOutput::Surround51);
         }
     }
 }
@@ -733,6 +803,7 @@ void SpatialAudioEngine::updateSettings(const SpatialSettings& settings) {
 void SpatialAudioEngine::updateSourcePosition(int index, const SpatialPosition& position) {
     if (index < 0 || static_cast<std::size_t>(index) >= impl_->sources.size()) return;
     impl_->sources[static_cast<std::size_t>(index)].position = position;
+    if (impl_->sources[static_cast<std::size_t>(index)].lfe) return; // LFE is non-directional.
     if (impl_->session && impl_->session->sourceNodes &&
         static_cast<NSUInteger>(index) < impl_->session->sourceNodes.count) {
         const auto cart = toCartesian(position, impl_->settings.spread);
@@ -793,6 +864,119 @@ double SpatialAudioEngine::guard() const noexcept {
                : 1.0;
 }
 
+namespace {
+
+// Renders `sources` offline through the same graph live playback uses, into interleaved float frames.
+bool renderGraphOffline(const LoadedSound& sound,
+                        const std::vector<SpatialSource>& sources,
+                        const SpatialSettings& settings,
+                        double gain,
+                        GraphOutput output,
+                        std::vector<float>& rendered,
+                        QString& error) {
+    rendered.clear();
+    if (sound.rate == 0 || sources.empty()) {
+        error = QStringLiteral("no spatial audio sources to render");
+        return false;
+    }
+
+    auto state = std::make_shared<SharedPlaybackState>();
+    state->rate = sound.rate;
+    state->loop = std::nullopt;
+    state->totalFrames = sources.front().frames;
+    for (const auto& s : sources) state->totalFrames = std::max(state->totalFrames, s.frames);
+    if (state->totalFrames == 0) {
+        error = QStringLiteral("audio has zero frames");
+        return false;
+    }
+    state->gain.store(static_cast<float>(gain), std::memory_order_relaxed);
+    state->nodeCycles.assign(sources.size(), 0);
+    state->metas.reserve(sources.size());
+    for (const auto& s : sources) {
+        auto meta = std::make_unique<SharedPlaybackState::SourceMeta>();
+        meta->samples = s.samples;
+        meta->frames = s.frames;
+        meta->stride = s.stride;
+        meta->offset = s.offset;
+        meta->muted.store(s.muted);
+        state->metas.push_back(std::move(meta));
+    }
+
+    AVAudioEngine* engine = [[AVAudioEngine alloc] init];
+    AVAudioFormat* outputFormat = nil;
+    if (output == GraphOutput::Surround51) {
+        AVAudioChannelLayout* layout51 = [AVAudioChannelLayout layoutWithLayoutTag:kAudioChannelLayoutTag_MPEG_5_1_A];
+        outputFormat = [[AVAudioFormat alloc] initStandardFormatWithSampleRate:sound.rate channelLayout:layout51];
+    } else {
+        outputFormat = [[AVAudioFormat alloc] initStandardFormatWithSampleRate:sound.rate channels:2];
+    }
+    AVAudioFormat* monoFormat = [[AVAudioFormat alloc] initStandardFormatWithSampleRate:sound.rate channels:1];
+    if (!outputFormat || !monoFormat) {
+        error = QStringLiteral("failed to create AVAudioFormat for offline render");
+        return false;
+    }
+    const AVAudioChannelCount channels = outputFormat.channelCount;
+
+    constexpr AVAudioFrameCount maxFramesPerSlice = 4096;
+    NSError* nsErr = nil;
+    if (![engine enableManualRenderingMode:AVAudioEngineManualRenderingModeOffline
+                                    format:outputFormat
+                         maximumFrameCount:maxFramesPerSlice
+                                     error:&nsErr]) {
+        error = nsErrorString(nsErr);
+        return false;
+    }
+
+    AVAudioEnvironmentNode* env = [[AVAudioEnvironmentNode alloc] init];
+    [engine attachNode:env];
+    NSMutableArray<AVAudioSourceNode*>* nodes =
+        buildSpatialGraph(engine, env, state, sources, outputFormat, monoFormat, output, error);
+    if (!nodes) return false;
+
+    configureEnvironment(env, nodes, sources, settings, output);
+    env.outputVolume = 1.0f;
+    [engine prepare];
+
+    if (![engine startAndReturnError:&nsErr]) {
+        error = nsErrorString(nsErr);
+        return false;
+    }
+
+    AVAudioPCMBuffer* buffer = [[AVAudioPCMBuffer alloc] initWithPCMFormat:outputFormat frameCapacity:maxFramesPerSlice];
+    if (!buffer) {
+        error = QStringLiteral("failed to allocate offline render buffer");
+        [engine stop];
+        return false;
+    }
+
+    rendered.reserve(static_cast<std::size_t>(state->totalFrames) * channels);
+    std::uint64_t remaining = state->totalFrames;
+    while (remaining > 0) {
+        const AVAudioFrameCount toRender =
+            static_cast<AVAudioFrameCount>(std::min<std::uint64_t>(remaining, maxFramesPerSlice));
+        const auto status = [engine renderOffline:toRender toBuffer:buffer error:&nsErr];
+        if (status == AVAudioEngineManualRenderingStatusError) {
+            error = nsErrorString(nsErr);
+            [engine stop];
+            return false;
+        }
+        if (status == AVAudioEngineManualRenderingStatusInsufficientDataFromInputNode) {
+            break;
+        }
+        const AVAudioFrameCount got = buffer.frameLength;
+        if (got == 0) break;
+        float* const* data = buffer.floatChannelData;
+        for (AVAudioFrameCount i = 0; i < got; ++i) {
+            for (AVAudioChannelCount c = 0; c < channels; ++c) rendered.push_back(data[c][i]);
+        }
+        remaining -= std::min<std::uint64_t>(remaining, got);
+    }
+    [engine stop];
+    return true;
+}
+
+} // namespace
+
 bool SpatialAudioEngine::renderOffline(const LoadedSound& sound,
                                        const std::vector<SpatialSource>& sources,
                                        const SpatialSettings& settings,
@@ -800,113 +984,9 @@ bool SpatialAudioEngine::renderOffline(const LoadedSound& sound,
                                        std::vector<std::int16_t>& outStereo,
                                        QString& error) {
     outStereo.clear();
-    if (sound.rate == 0 || sources.empty()) {
-        error = QStringLiteral("no spatial audio sources to render");
-        return false;
-    }
-
     @autoreleasepool {
-        auto state = std::make_shared<SharedPlaybackState>();
-        state->rate = sound.rate;
-        state->loop = std::nullopt;
-        state->totalFrames = sources.front().frames;
-        for (const auto& s : sources) state->totalFrames = std::max(state->totalFrames, s.frames);
-        if (state->totalFrames == 0) {
-            error = QStringLiteral("audio has zero frames");
-            return false;
-        }
-        state->gain.store(static_cast<float>(gain), std::memory_order_relaxed);
-        state->nodeCycles.assign(sources.size(), 0);
-        state->metas.reserve(sources.size());
-        for (const auto& s : sources) {
-            auto meta = std::make_unique<SharedPlaybackState::SourceMeta>();
-            meta->samples = s.samples;
-            meta->frames = s.frames;
-            meta->stride = s.stride;
-            meta->offset = s.offset;
-            meta->muted.store(s.muted);
-            state->metas.push_back(std::move(meta));
-        }
-
-        AVAudioEngine* engine = [[AVAudioEngine alloc] init];
-        AVAudioFormat* stereoFormat = [[AVAudioFormat alloc] initStandardFormatWithSampleRate:sound.rate channels:2];
-        AVAudioFormat* monoFormat = [[AVAudioFormat alloc] initStandardFormatWithSampleRate:sound.rate channels:1];
-        if (!stereoFormat || !monoFormat) {
-            error = QStringLiteral("failed to create AVAudioFormat for offline render");
-            return false;
-        }
-
-        constexpr AVAudioFrameCount maxFramesPerSlice = 4096;
-        NSError* nsErr = nil;
-        if (![engine enableManualRenderingMode:AVAudioEngineManualRenderingModeOffline
-                                        format:stereoFormat
-                             maximumFrameCount:maxFramesPerSlice
-                                         error:&nsErr]) {
-            error = nsErrorString(nsErr);
-            return false;
-        }
-
-        AVAudioEnvironmentNode* env = [[AVAudioEnvironmentNode alloc] init];
-        [engine attachNode:env];
-
-        NSMutableArray<AVAudioSourceNode*>* nodes = [NSMutableArray arrayWithCapacity:sources.size()];
-        for (std::size_t i = 0; i < sources.size(); ++i) {
-            AVAudioSourceNode* node = makeSourceNode(monoFormat, state, i);
-            [engine attachNode:node];
-            if (!connectNodes(engine, node, env, 0, env.nextAvailableInputBus, monoFormat, error)) {
-                return false;
-            }
-            [nodes addObject:node];
-        }
-        if (!connectNodes(engine, env, engine.mainMixerNode, stereoFormat, error) ||
-            !connectNodes(engine, engine.mainMixerNode, engine.outputNode, stereoFormat, error)) {
-            return false;
-        }
-
-        configureEnvironment(env, nodes, sources, settings, /*offline=*/true);
-        env.outputVolume = 1.0f;
-        [engine prepare];
-
-        if (![engine startAndReturnError:&nsErr]) {
-            error = nsErrorString(nsErr);
-            return false;
-        }
-
-        AVAudioPCMBuffer* buffer = [[AVAudioPCMBuffer alloc] initWithPCMFormat:stereoFormat
-                                                                 frameCapacity:maxFramesPerSlice];
-        if (!buffer) {
-            error = QStringLiteral("failed to allocate offline render buffer");
-            [engine stop];
-            return false;
-        }
-
         std::vector<float> rendered;
-        rendered.reserve(static_cast<std::size_t>(state->totalFrames) * 2);
-
-        std::uint64_t remaining = state->totalFrames;
-        while (remaining > 0) {
-            const AVAudioFrameCount toRender =
-                static_cast<AVAudioFrameCount>(std::min<std::uint64_t>(remaining, maxFramesPerSlice));
-            const auto status = [engine renderOffline:toRender toBuffer:buffer error:&nsErr];
-            if (status == AVAudioEngineManualRenderingStatusError) {
-                error = nsErrorString(nsErr);
-                [engine stop];
-                return false;
-            }
-            if (status == AVAudioEngineManualRenderingStatusInsufficientDataFromInputNode) {
-                break;
-            }
-            const AVAudioFrameCount got = buffer.frameLength;
-            if (got == 0) break;
-            const float* left = buffer.floatChannelData[0];
-            const float* right = buffer.floatChannelData[1];
-            for (AVAudioFrameCount i = 0; i < got; ++i) {
-                rendered.push_back(left[i]);
-                rendered.push_back(right[i]);
-            }
-            remaining -= std::min<std::uint64_t>(remaining, got);
-        }
-        [engine stop];
+        if (!renderGraphOffline(sound, sources, settings, gain, GraphOutput::Binaural, rendered, error)) return false;
 
         float peak = 0.0f;
         for (const float s : rendered) peak = std::max(peak, std::abs(s));
@@ -918,6 +998,17 @@ bool SpatialAudioEngine::renderOffline(const LoadedSound& sound,
         }
     }
     return true;
+}
+
+bool SpatialAudioEngine::renderOfflineSurround(const LoadedSound& sound,
+                                               const std::vector<SpatialSource>& sources,
+                                               const SpatialSettings& settings,
+                                               double gain,
+                                               std::vector<float>& out51,
+                                               QString& error) {
+    @autoreleasepool {
+        return renderGraphOffline(sound, sources, settings, gain, GraphOutput::Surround51, out51, error);
+    }
 }
 
 }
