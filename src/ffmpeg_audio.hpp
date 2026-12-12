@@ -27,6 +27,10 @@ struct DecodedAudio {
     unsigned channels = 0;
     std::uint32_t frames = 0;
     std::vector<std::int16_t> pcm; // Interleaved across `channels` channels.
+    // WAVE_FORMAT_EXTENSIBLE dwChannelMask: which speaker each channel feeds, in ascending bit order
+    // (bit 0 FL, 1 FR, 2 FC, 3 LFE, 4 BL, 5 BR, 6 FLC, 7 FRC, 8 BC, 9 SL, 10 SR, 11 TC, 12..17 top speakers).
+    // ffmpeg carries it over from the source stream's channel layout. 0 when the stream declares none.
+    std::uint32_t channelMask = 0;
     std::optional<SampleLoop> loop;
     std::string formatSummary;
     unsigned trackIndex = 0;
