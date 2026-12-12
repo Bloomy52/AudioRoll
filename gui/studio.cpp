@@ -782,7 +782,10 @@ double Studio::audiblePosition() const {
     if (!current_ || !current_->rate) return 0;
     if (spatial_) return spatial_->audibleFrame() / current_->rate;
     if (!device_) return 0;
-    const auto buffered = playing_ && sink_ ? std::max<qsizetype>(0, sink_->bufferSize() - sink_->bytesFree()) / 4 : 0;
+    // A suspended sink still holds what it was about to play, so that audio is not heard yet either.
+    const auto buffered = sink_ && sink_->state() != QAudio::StoppedState
+                              ? std::max<qsizetype>(0, sink_->bufferSize() - sink_->bytesFree()) / 4
+                              : 0;
     return device_->audibleFrame(std::uint64_t(buffered)) / current_->rate;
 }
 
@@ -810,7 +813,7 @@ double Studio::position() const {
 void Studio::play() {
     if (spatial_) {
         if (playing_) return;
-        if (spatial_->position() >= spatial_->frames()) spatial_->seek(0);
+        if (spatial_->audibleFrame() >= double(spatial_->frames())) spatial_->seek(0);
         if (!spatial_->start()) {
             playbackFailed();
             return;
@@ -826,8 +829,17 @@ void Studio::play() {
         return;
     }
     if (playing_) return;
-    if (device_->position() >= device_->frames()) device_->seek(0);
-    if (!startSink()) return;
+    if (sink_->state() == QAudio::SuspendedState) {
+        // Picks up right where pause left off, with the buffer it kept: no refill, no jump.
+        sink_->resume();
+        if (sink_->error() != QAudio::NoError) {
+            playbackFailed();
+            return;
+        }
+    } else {
+        if (device_->position() >= device_->frames()) device_->seek(0);
+        if (!startSink()) return;
+    }
     playing_ = true;
     resetClock();
     ticker_.start();
@@ -836,10 +848,10 @@ void Studio::play() {
 
 void Studio::pause() {
     if (!playing_) return;
+    // Pausing holds the output where it is, buffered audio and all, so play resumes at once from the exact
+    // sample that was last heard. Flushing and seeking here made every resume refill from scratch.
     if (spatial_) {
-        const auto frame = std::uint64_t(position() * current_->rate);
         spatial_->pause();
-        spatial_->seek(frame);
         playing_ = false;
         resetClock();
         ticker_.stop();
@@ -847,9 +859,7 @@ void Studio::pause() {
         emit positionChanged();
         return;
     }
-    const auto frame = std::uint64_t(position() * current_->rate);
-    sink_->reset();
-    device_->seek(frame);
+    sink_->suspend();
     playing_ = false;
     resetClock();
     ticker_.stop();
@@ -860,7 +870,10 @@ void Studio::pause() {
 void Studio::stop() {
     pause();
     if (spatial_) spatial_->seek(0);
-    else if (device_) device_->seek(0);
+    else if (device_) {
+        if (sink_) sink_->reset();
+        device_->seek(0);
+    }
     emit positionChanged();
 }
 
@@ -884,10 +897,9 @@ void Studio::seek(double seconds) {
         emit positionChanged();
         return;
     }
-    if (resume) {
-        sink_->reset();
-        playing_ = false;
-    }
+    // A paused sink is suspended with audio from the old spot still queued: drop it too.
+    sink_->reset();
+    if (resume) playing_ = false;
     device_->seek(frame);
     resetClock();
     if (resume) {
