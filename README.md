@@ -30,14 +30,12 @@ Requires macOS 12 or newer, `ffmpeg` and `ffprobe` are also required for video e
 brew install ffmpeg
 ```
 
-### Downloads -- Coming Soon!
-Downloads from GitHub Releases are coming soon! Stay tuned for updates!
-<!--
-Download the latest version from [GitHub Releases](https://github.com/Bloomy52/AudioRoll/releases/latest), unzip it, and open AudioRoll.app.
+### Downloads
+
+Download the macOS arm64 ZIP from [GitHub Releases](https://github.com/Bloomy52/AudioRoll/releases/latest), unzip it, and open AudioRoll.app.
 
 > [!WARNING]
 > macOS builds are not notarized by Apple, so macOS will block the app the first time. To open AudioRoll, try to open it, then go to System Settings > Privacy & Security, scroll down and click "Open Anyway".
--->
 
 ### Building from source
 
@@ -125,7 +123,7 @@ If you want to contribute to AudioRoll, please fork the project on GitHub, make 
 
 Run **Package** manually in GitHub Actions to download a macOS arm64 ZIP from the run's artifacts. The workflow builds and tests AudioRoll, bundles Qt, and smoke-tests the app after extracting the ZIP.
 
-To publish a release, update the version in `CMakeLists.txt`, then push a matching tag such as `v0.1.0` from the release commit. The workflow publishes the ZIP and release notes only after packaging succeeds. The first release uses `.github/first-release-notes.md`. Later releases group commit subjects under Features, Fixes, and Other changes.
+To publish a release, update the version in `CMakeLists.txt`, then push a matching tag such as `v1.0.0` from the release commit. The workflow publishes the ZIP and release notes only after packaging succeeds. The first release uses `.github/first-release-notes.md`. Later releases group commit subjects under Features, Fixes, and Other changes.
 
 ## License
 
