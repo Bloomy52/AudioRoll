@@ -6,6 +6,7 @@
 #include <QSGGeometryNode>
 #include <QSGTextureMaterial>
 #include <QSGTransformNode>
+#include <QSGVertexColorMaterial>
 
 #include <array>
 #include <cmath>
@@ -114,15 +115,25 @@ struct SpectrumRoll::Scene : QSGNode {
     QSGTransformNode* gridMove = new QSGTransformNode;
     QSGGeometryNode* grid = batchNode();
     QSGTransformNode* tileMove = new QSGTransformNode;
+    QSGGeometryNode* contourNode = new QSGGeometryNode;
     QSGGeometryNode* fade = batchNode();
     QSGGeometryNode* keys = batchNode();
     std::map<int, TileNode*> tiles;
     bool repeated = false; // Whether the guides were laid out with the loop's next passes after its end.
     Scene() {
+        contourNode->setFlag(QSGNode::OwnsGeometry);
+        contourNode->setFlag(QSGNode::OwnsMaterial);
+        auto* mat = new QSGVertexColorMaterial;
+        mat->setFlag(QSGMaterial::Blending);
+        contourNode->setMaterial(mat);
+        contourNode->setGeometry(new QSGGeometry(QSGGeometry::defaultAttributes_ColoredPoint2D(), 0, 0,
+                                                 QSGGeometry::UnsignedIntType));
+
         appendChildNode(lanes);
         appendChildNode(gridMove);
         gridMove->appendChildNode(grid);
         appendChildNode(tileMove);
+        tileMove->appendChildNode(contourNode);
         appendChildNode(fade);
         appendChildNode(keys);
     }
@@ -133,7 +144,7 @@ SpectrumRoll::SpectrumRoll(QQuickItem* parent) : FallingView(parent) {}
 void SpectrumRoll::setColorMode(int mode) {
     if (mode == mode_ || (mode != ByPitch && mode != ByStereo)) return;
     mode_ = mode;
-    dirtyTiles_ = true;
+    dirtyTiles_ = dirtyContours_ = true;
     update();
     emit colorModeChanged();
 }
@@ -143,6 +154,14 @@ void SpectrumRoll::setShowPercussion(bool show) {
     showPercussion_ = show;
     gridChanged();
     emit showPercussionChanged();
+}
+
+void SpectrumRoll::setShowContours(bool show) {
+    if (show == showContours_) return;
+    showContours_ = show;
+    dirtyTiles_ = dirtyContours_ = true;
+    update();
+    emit showContoursChanged();
 }
 
 void SpectrumRoll::studioSet() {
@@ -183,7 +202,7 @@ void SpectrumRoll::gridChanged() {
     // The same sound being listened to again (another channel pair, or the other analysis mode) keeps the keyboard
     // its last analysis chose, rather than shrinking to three octaves and growing back when the new one is done.
     if (!grid_ && !sound.isEmpty() && sound == rangeSound_) {
-        dirtyStatic_ = dirtyMoving_ = dirtyTiles_ = true;
+        dirtyStatic_ = dirtyMoving_ = dirtyTiles_ = dirtyContours_ = true;
         update();
         return;
     }
@@ -201,7 +220,7 @@ void SpectrumRoll::gridChanged() {
         }
     }
     setKeyRange(first, last);
-    dirtyStatic_ = dirtyMoving_ = dirtyTiles_ = true;
+    dirtyStatic_ = dirtyMoving_ = dirtyTiles_ = dirtyContours_ = true;
     update();
     emit layoutChanged();
 }
@@ -340,14 +359,22 @@ QImage SpectrumRoll::paintTile(int index) const {
     image.fill(Qt::transparent);
     std::array<Rgb, spectrumKeys> pitch;
     for (int key = 0; key < spectrumKeys; ++key) pitch[std::size_t(key)] = pitchColor(spectrumFirstKey + key);
+    const bool softenForContours = showContours_ && !grid_->contours.empty();
     for (int y = 0; y <= tileRows; ++y) {
         const auto row = std::size_t(index) * tileRows + std::size_t(y);
         if (row >= grid_->rows) break;
         const auto* balance = &grid_->balance[row * spectrumKeys];
         auto* out = reinterpret_cast<QRgb*>(image.scanLine(y));
         for (int key = 0; key < spectrumKeys; ++key) {
-            out[key] = shade(mode_ == ByStereo ? stereoColor(balance[key]) : pitch[std::size_t(key)],
-                             shownLevel(*grid_, row, key));
+            auto pixel = shade(mode_ == ByStereo ? stereoColor(balance[key]) : pitch[std::size_t(key)],
+                               shownLevel(*grid_, row, key));
+            if (softenForContours && pixel != 0) {
+                pixel = qRgba(int(std::lround(qRed(pixel) * 0.62f)),
+                              int(std::lround(qGreen(pixel) * 0.62f)),
+                              int(std::lround(qBlue(pixel) * 0.62f)),
+                              int(std::lround(qAlpha(pixel) * 0.62f)));
+            }
+            out[key] = pixel;
         }
         if (showPercussion_) {
             for (int band = 0; band < percussionBands; ++band) {
@@ -411,7 +438,10 @@ void SpectrumRoll::syncTiles(Scene& scene) {
         while (!scene.tiles.empty()) drop(scene.tiles.begin());
         dirtyTiles_ = false;
     }
-    if (!grid_ || grid_->empty()) return;
+    if (!grid_ || grid_->empty()) {
+        syncContours(scene, false, 0, 0, 0, 0); // an empty grid takes its ribbons away too
+        return;
+    }
     const auto span = tileRows * grid_->hop;
     const auto count = int((grid_->rows + tileRows - 1) / tileRows);
     const auto lastRow = double(grid_->rows - 1) * grid_->hop;
@@ -463,6 +493,157 @@ void SpectrumRoll::syncTiles(Scene& scene) {
             fillTile(*tile);
         }
     }
+    syncContours(scene, wraps, loopStart, loopEnd, lastRow, to);
+}
+
+void SpectrumRoll::syncContours(Scene& scene, bool wraps, double loopStart, double loopEnd, double lastRow, double to) {
+    // Keep contourNode drawn after every tile inside scene.tileMove.
+    if (scene.tileMove->lastChild() != scene.contourNode) {
+        scene.tileMove->removeChildNode(scene.contourNode);
+        scene.tileMove->appendChildNode(scene.contourNode);
+    }
+
+    auto clear = [&] {
+        scene.contourNode->setGeometry(new QSGGeometry(QSGGeometry::defaultAttributes_ColoredPoint2D(), 0, 0,
+                                                       QSGGeometry::UnsignedIntType));
+        scene.contourNode->markDirty(QSGNode::DirtyGeometry);
+        contourFrom_ = 0;
+        contourTo_ = -1;
+    };
+
+    if (!showContours_ || !grid_ || grid_->empty() || grid_->contours.empty()) {
+        if (dirtyContours_ || contourTo_ >= contourFrom_) clear();
+        dirtyContours_ = false;
+        return;
+    }
+
+    const double needFrom = std::max(0.0, view_ - 0.3);
+    const double needTo = to;
+    const bool outOfCache = needFrom < contourFrom_ || needTo > contourTo_ || wraps != contourWraps_;
+    if (!dirtyContours_ && !outOfCache) return;
+
+    dirtyContours_ = false;
+    contourWraps_ = wraps;
+    const double cacheFrom = std::max(0.0, view_ - 1.5);
+    const double cacheTo = view_ + fall_ * 1.05 + 1.8;
+    contourFrom_ = wraps ? needFrom : cacheFrom;
+    contourTo_ = wraps ? needTo : cacheTo;
+
+    struct Slice {
+        double first, last, offset, scale;
+    };
+    std::vector<Slice> slices;
+    const auto addSlice = [&](double first, double last, double offset, double scale) {
+        const double begin = std::max(first, (contourFrom_ - offset) / scale);
+        const double end = std::min({last, (contourTo_ - offset) / scale, lastRow});
+        if (begin < end) slices.push_back({begin, end, offset, scale});
+    };
+    const double period = loopEnd - loopStart;
+    addSlice(0, wraps ? loopEnd : lastRow, 0, 1);
+    if (wraps && period > 0) {
+        const double scale = previewScale(fall_ * 1.05 + 0.3, period);
+        for (int pass = 0; pass < maxPreviewPasses; ++pass) {
+            const double start = loopEnd + pass * period * scale;
+            if (start >= contourTo_) break;
+            addSlice(loopStart, loopEnd, start - loopStart * scale, scale);
+        }
+    }
+
+    const auto keyCenterX = [&](float fractionalMidi) {
+        const int lo = int(std::floor(fractionalMidi));
+        const int hi = lo + 1;
+        const double t = double(fractionalMidi - float(lo));
+        const double cLo = keyRect(lo, 0, 1).center().x();
+        const double cHi = keyRect(hi, 0, 1).center().x();
+        return float(cLo * (1.0 - t) + cHi * t);
+    };
+
+    const float haloHalfW = float(std::clamp(whiteWidth() * 0.44, 4.5, 11.5));
+    const float coreHalfW = float(std::clamp(whiteWidth() * 0.14, 1.8, 3.8));
+    const float hop = float(grid_->hop);
+
+    std::vector<QSGGeometry::ColoredPoint2D> verts;
+    std::vector<quint32> indices;
+
+    auto emitRibbon = [&](const PitchContour& c, std::size_t i0, std::size_t i1,
+                          const Slice& slice, bool halo) {
+        const std::size_t count = i1 - i0;
+        if (count < 2) return;
+        const float halfW = halo ? haloHalfW : coreHalfW;
+        const auto baseVert = quint32(verts.size());
+        const auto total = c.pitch.size();
+        for (std::size_t i = i0; i < i1; ++i) {
+            const std::size_t row = std::size_t(c.startRow) + i;
+            const double sec = double(row) * hop;
+            const float y = float(-(slice.offset + sec * slice.scale));
+            const float p = c.pitch[i];
+            const float x = keyCenterX(p);
+            const int roundedKey = std::clamp(int(std::lround(p)), spectrumFirstKey, spectrumLastKey);
+            const float dev = std::min(1.0f, std::abs(p - std::round(p)) * 2.5f);
+            const float prevP = i > 0 ? c.pitch[i - 1] : p;
+            const float nextP = i + 1 < total ? c.pitch[i + 1] : p;
+            const float slope = std::min(1.0f, std::abs(nextP - prevP) * 6.0f);
+            const float expr = std::max(dev, slope);
+
+            const float taperIn = std::min(1.0f, float(i + 1) / 3.0f);
+            const float taperOut = std::min(1.0f, float(total - i) / 3.0f);
+            const float taper = std::min(taperIn, taperOut);
+            const float strength = std::clamp(c.strength[i], 0.0f, 1.0f);
+
+            const Rgb base = colorOf(mode_, roundedKey, grid_->balanceAt(std::min(row, grid_->rows - 1), roundedKey));
+            const float alpha = std::clamp((halo ? (0.20f + 0.24f * expr) : (0.58f + 0.36f * expr)) *
+                                           (0.45f + 0.55f * strength) * taper,
+                                           0.0f, 1.0f);
+            const float glowMix = halo ? 0.15f : (0.48f + 0.30f * expr);
+            const float rr = (base.r + (1.0f - base.r) * glowMix) * alpha;
+            const float gg = (base.g + (1.0f - base.g) * glowMix) * alpha;
+            const float bb = (base.b + (1.0f - base.b) * glowMix) * alpha;
+
+            const auto toByte = [](float v) { return static_cast<unsigned char>(std::clamp(std::lround(v * 255.0f), 0L, 255L)); };
+            QSGGeometry::ColoredPoint2D left, mid, right;
+            left.set(x - halfW, y, 0, 0, 0, 0);
+            mid.set(x, y, toByte(rr), toByte(gg), toByte(bb), toByte(alpha));
+            right.set(x + halfW, y, 0, 0, 0, 0);
+            verts.push_back(left);
+            verts.push_back(mid);
+            verts.push_back(right);
+        }
+        for (std::size_t s = 0; s + 1 < count; ++s) {
+            const quint32 a = baseVert + quint32(s * 3);
+            const quint32 b = baseVert + quint32((s + 1) * 3);
+            indices.push_back(a + 0); indices.push_back(a + 1); indices.push_back(b + 0);
+            indices.push_back(a + 1); indices.push_back(b + 1); indices.push_back(b + 0);
+            indices.push_back(a + 1); indices.push_back(a + 2); indices.push_back(b + 1);
+            indices.push_back(a + 2); indices.push_back(b + 2); indices.push_back(b + 1);
+        }
+    };
+
+    for (const auto& slice : slices) {
+        const std::size_t sliceFirstRow = std::size_t(std::max(0.0, std::floor(slice.first / hop)));
+        const std::size_t sliceLastRow = std::min(grid_->rows, std::size_t(std::ceil(slice.last / hop)) + 1);
+        for (const bool halo : {true, false}) {
+            for (const auto& c : grid_->contours) {
+                const std::size_t cStart = c.startRow;
+                const std::size_t cEnd = cStart + c.pitch.size();
+                if (cEnd <= sliceFirstRow || cStart >= sliceLastRow) continue;
+                const float midPitch = c.pitch[c.pitch.size() / 2];
+                if (midPitch < float(firstKey_ - 2) || midPitch > float(lastKey_ + 2)) continue;
+                const std::size_t i0 = cStart < sliceFirstRow ? sliceFirstRow - cStart : 0;
+                const std::size_t i1 = std::min(c.pitch.size(), sliceLastRow - cStart);
+                emitRibbon(c, i0, i1, slice, halo);
+            }
+        }
+    }
+
+    auto* geometry = new QSGGeometry(QSGGeometry::defaultAttributes_ColoredPoint2D(),
+                                     int(verts.size()), int(indices.size()), QSGGeometry::UnsignedIntType);
+    geometry->setDrawingMode(QSGGeometry::DrawTriangles);
+    if (!verts.empty()) {
+        std::memcpy(geometry->vertexData(), verts.data(), verts.size() * sizeof(QSGGeometry::ColoredPoint2D));
+        std::memcpy(geometry->indexData(), indices.data(), indices.size() * sizeof(quint32));
+    }
+    scene.contourNode->setGeometry(geometry);
+    scene.contourNode->markDirty(QSGNode::DirtyGeometry);
 }
 
 QSGNode* SpectrumRoll::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) {
@@ -478,6 +659,7 @@ QSGNode* SpectrumRoll::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) {
             for (auto& [index, tile] : scene->tiles) fillTile(*tile);
         }
         dirtyStatic_ = false;
+        dirtyContours_ = true;
     }
     // The loop's next passes are laid out after its end while the roll is before it with repeat on.
     const auto end = repeatEnd();

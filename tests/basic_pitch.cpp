@@ -119,6 +119,40 @@ int main() {
         ok &= check(!sawC5, "decoder rejects too-short blip");
     }
 
+    // 3b. Pure C++ contour extraction: sub-bin vibrato tracking + jump splitting.
+    {
+        Spectrogram g;
+        g.hop = audioroll::spectrumHop;
+        g.rows = 60;
+        g.level.assign(g.rows * audioroll::spectrumKeys, 0);
+        g.balance.assign(g.rows * audioroll::spectrumKeys, 128);
+        const int keyA4 = 69 - spectrumFirstKey;
+        for (std::size_t r = 5; r < 50; ++r) g.level[r * audioroll::spectrumKeys + std::size_t(keyA4)] = 200;
+
+        constexpr std::size_t nFrames = 60;
+        std::vector<float> cMat(nFrames * bp::contourBins, 0.0f);
+        const float centerBin = float((69 - bp::midiOffset) * 3 + 1);
+        for (std::size_t t = 0; t < nFrames; ++t) {
+            const float binPos = centerBin + 1.2f * std::sin(float(t) * 0.4f);
+            const int b = int(std::lround(binPos));
+            if (b > 0 && b + 1 < int(bp::contourBins)) {
+                cMat[t * bp::contourBins + std::size_t(b - 1)] = 0.28f;
+                cMat[t * bp::contourBins + std::size_t(b)] = 0.85f;
+                cMat[t * bp::contourBins + std::size_t(b + 1)] = 0.28f;
+            }
+        }
+        const auto contours = bp::detail::extractContours(cMat.data(), nFrames, g);
+        ok &= check(!contours.empty(), "extractContours emits contour for active vibrato note");
+        if (!contours.empty()) {
+            float lo = 999.0f, hi = -999.0f;
+            for (float p : contours.front().pitch) {
+                lo = std::min(lo, p);
+                hi = std::max(hi, p);
+            }
+            ok &= check(lo < 68.8f && hi > 69.2f, "extractContours captures sub-semitone vibrato sweep");
+        }
+    }
+
     // 4. End-to-end CoreML inference (macOS with bundled nmp.mlmodelc).
 #ifdef __APPLE__
     ok &= check(bp::available(), "CoreML Basic Pitch model loads on macOS");
@@ -151,6 +185,21 @@ int main() {
         const double a4 = drawnFraction(grid, 69, 0.25, 2.25);
         std::cout << "A4 drawn fraction: " << a4 << "\n";
         ok &= check(a4 > 0.7, "Basic Pitch detects vibrato vocal-like A4");
+        ok &= check(!grid.contours.empty(), "Basic Pitch emits pitch contours for vibrato A4");
+        {
+            float lo = 999.0f, hi = -999.0f;
+            for (const auto& c : grid.contours) {
+                const float mid = c.pitch[c.pitch.size() / 2];
+                if (std::abs(mid - 69.0f) > 1.0f) continue;
+                for (float p : c.pitch) {
+                    lo = std::min(lo, p);
+                    hi = std::max(hi, p);
+                }
+            }
+            std::cout << "A4 contour pitch span: " << lo << " .. " << hi << " (delta=" << (hi - lo) << " st)\n";
+            ok &= check(lo < 68.85f && hi > 69.15f && (hi - lo) > 0.35f,
+                        "CoreML contour centers on A4 and tracks vibrato motion");
+        }
 
         // Check stereo balance leans right (> 128).
         double balanceSum = 0.0;

@@ -10,6 +10,7 @@ Item {
     property double time: 0
     property double fallSeconds: 1.2
     property bool percussion: true
+    property bool contours: true
     property string title
 
     Rectangle {
@@ -45,6 +46,7 @@ Item {
                 fixedTime: root.time
                 fallSeconds: root.fallSeconds
                 showPercussion: root.percussion
+                showContours: root.contours
             }
             KeyLabels { roll: spectrum }
         }
