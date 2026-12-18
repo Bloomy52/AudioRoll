@@ -13,12 +13,12 @@ namespace {
 
 constexpr std::size_t keptFramesPerWindow = windowFrames - overlappingFrames; // 142
 constexpr std::size_t halfOverlapFrames = overlappingFrames / 2;              // 15
-constexpr float noteFloor = 0.20f;      // Below this probability stays black on the roll.
-constexpr float noteSolid = 0.28f;      // Reaches full opacity around AudioRoll's shownFloor.
+constexpr float noteFloor = 0.30f;      // Below this probability stays black on the roll.
+constexpr float noteSolid = 0.38f;      // Reaches full opacity around AudioRoll's shownFloor.
 constexpr float noteCeiling = 0.65f;    // Bright glow ceiling (dense mixes peak ~0.70-0.80).
 constexpr float onsetAccentFloor = 0.32f;
-constexpr float fleckKeepPeak = 0.45f;  // Very short blips (<3 rows) kept only if clearly confident.
-constexpr std::size_t minRunRows = 3;   // ~30 ms minimum bar length unless fleckKeepPeak.
+constexpr float fleckKeepPeak = 0.50f;  // Very short blips (<5 rows) kept only if clearly confident.
+constexpr std::size_t minRunRows = 5;   // ~50 ms minimum bar length unless fleckKeepPeak.
 
 struct ChannelActivations {
     std::size_t frames = 0;
