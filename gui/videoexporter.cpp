@@ -611,11 +611,13 @@ bool VideoExporter::start(Studio& studio, const QString& path, const VideoSettin
 
     auto scene = std::make_unique<OffscreenScene>(engine_, settings.size);
     const auto percussion = QSettings().value(QStringLiteral("StreamStage/showPercussion"), true).toBool();
+    const auto contours = QSettings().value(QStringLiteral("StreamStage/showContours"), true).toBool();
     if (!scene->load(QStringLiteral("AudioRoll"), QStringLiteral("ExportScene"),
                      {{"studio", QVariant::fromValue(&studio)},
                       {"sequence", sequence},
                       {"title", studio.currentName()},
-                      {"percussion", percussion}})) {
+                      {"percussion", percussion},
+                      {"contours", contours}})) {
         error = scene->error();
         return false;
     }

@@ -20,6 +20,7 @@ class SpectrumRoll : public FallingView {
 
     Q_PROPERTY(int colorMode READ colorMode WRITE setColorMode NOTIFY colorModeChanged)
     Q_PROPERTY(bool showPercussion READ showPercussion WRITE setShowPercussion NOTIFY showPercussionChanged)
+    Q_PROPERTY(bool showContours READ showContours WRITE setShowContours NOTIFY showContoursChanged)
 
 public:
     // What the colour says: which note it is, or where in the stereo field it sits.
@@ -32,10 +33,13 @@ public:
     void setColorMode(int mode);
     bool showPercussion() const { return showPercussion_; }
     void setShowPercussion(bool show);
+    bool showContours() const { return showContours_; }
+    void setShowContours(bool show);
 
 signals:
     void colorModeChanged();
     void showPercussionChanged();
+    void showContoursChanged();
 
 protected:
     QSGNode* updatePaintNode(QSGNode* old, UpdatePaintNodeData*) override;
@@ -54,6 +58,7 @@ private:
     void buildMoving(Scene& scene) const;
     void buildKeys(Scene& scene) const;
     void syncTiles(Scene& scene);
+    void syncContours(Scene& scene, bool wraps, double loopStart, double loopEnd, double lastRow, double to);
     void fillTile(TileNode& tile) const;
     QImage paintTile(int index) const;
 
@@ -61,7 +66,12 @@ private:
     QString rangeSound_; // Scene, ID and name of the sound whose analysis chose the key range; empty for none.
     int mode_ = ByPitch;
     bool dirtyTiles_ = true;
+    bool dirtyContours_ = true;
     bool showPercussion_ = true;
+    bool showContours_ = true;
+    double contourFrom_ = 0;
+    double contourTo_ = -1;
+    bool contourWraps_ = false;
 };
 
 }

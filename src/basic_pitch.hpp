@@ -72,6 +72,10 @@ double frameToSeconds(std::size_t frame);
 std::vector<NoteEvent> decodeNotes(const float* frames, const float* onsets, std::size_t nFrames,
                                    const DecodeOptions& options = {});
 
+// Extract smooth fractional-MIDI pitch contours along active grid runs from a [nFrames x 264] contour matrix.
+std::vector<PitchContour> extractContours(const float* contours, std::size_t nFrames,
+                                          const Spectrogram& grid);
+
 } // namespace detail
 
 } // namespace audioroll::basic_pitch

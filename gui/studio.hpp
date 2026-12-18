@@ -65,6 +65,7 @@ class Studio : public QObject {
 
     Q_PROPERTY(bool analysing READ analysing NOTIFY spectrogramChanged)
     // Which analysis listens to an audio track: 0 fast, 1 detailed notes, 2 acoustic events. Saved.
+    Q_PROPERTY(bool basicPitchAvailable READ basicPitchAvailable CONSTANT)
     Q_PROPERTY(int analysisMode READ analysisMode WRITE setAnalysisMode NOTIFY analysisModeChanged)
     // Prototype: detailed notes tracked by the hidden Markov tracker instead of the rules. Saved; re-tracks in place.
     Q_PROPERTY(bool newTracker READ newTracker WRITE setNewTracker NOTIFY newTrackerChanged)
@@ -145,6 +146,7 @@ public:
     QVariantList peaks() const;
 
     bool analysing() const { return analysing_; }
+    bool basicPitchAvailable() const;
     int analysisMode() const { return int(analysisMode_); }
     void setAnalysisMode(int mode);
     bool newTracker() const { return newTracker_; }
