@@ -61,10 +61,16 @@ double drawnFraction(const Spectrogram& grid, int midiKey, double from, double t
 int main() {
     bool ok = true;
 
-    // 1. Frame-to-time mapping.
+    // 1. Frame-to-time mapping (unwrapped 142 frames per window, zero cumulative drift).
     ok &= check(bp::detail::frameToSeconds(0) == 0.0, "frame 0 maps to 0 s");
-    ok &= check(bp::detail::frameToSeconds(172) > bp::detail::frameToSeconds(170),
-                "frameToSeconds advances monotonically across window boundaries");
+    ok &= check(bp::detail::frameToSeconds(142) > bp::detail::frameToSeconds(141),
+                "frameToSeconds advances monotonically across unwrapped window boundaries");
+    {
+        constexpr std::size_t windows = 100;
+        const double expected = double(windows) * double(bp::hopSamples) / double(bp::sampleRate);
+        ok &= check(std::abs(bp::detail::frameToSeconds(windows * 142) - expected) < 1e-6,
+                    "frameToSeconds stays drift-free after 100 windows");
+    }
 
     // 2. Resampler length and loop wrap.
     {
