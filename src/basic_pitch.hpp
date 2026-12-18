@@ -39,9 +39,9 @@ struct NoteEvent {
 };
 
 struct DecodeOptions {
-    float onsetThreshold = 0.5f;
-    float frameThreshold = 0.3f;
-    int minNoteLength = 11; // Basic Pitch frames (~128 ms)
+    float onsetThreshold = 0.35f;
+    float frameThreshold = 0.2f;
+    int minNoteLength = 5; // Basic Pitch frames (~58 ms)
     int energyTolerance = 11;
     bool inferOnsets = true;
     bool melodiaTrick = true;

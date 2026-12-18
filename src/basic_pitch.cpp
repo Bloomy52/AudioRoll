@@ -11,10 +11,82 @@ namespace audioroll::basic_pitch {
 
 namespace {
 
-constexpr std::uint8_t drawnLevel = 125; // Matches Detailed/AER minimum opacity floor.
-constexpr double magicAlignmentOffset = 0.0018;
+constexpr std::size_t keptFramesPerWindow = windowFrames - overlappingFrames; // 142
+constexpr std::size_t halfOverlapFrames = overlappingFrames / 2;              // 15
+constexpr float noteFloor = 0.20f;      // Below this probability stays black on the roll.
+constexpr float noteSolid = 0.28f;      // Reaches full opacity around AudioRoll's shownFloor.
+constexpr float noteCeiling = 0.65f;    // Bright glow ceiling (dense mixes peak ~0.70-0.80).
+constexpr float onsetAccentFloor = 0.32f;
+constexpr float fleckKeepPeak = 0.45f;  // Very short blips (<3 rows) kept only if clearly confident.
+constexpr std::size_t minRunRows = 3;   // ~30 ms minimum bar length unless fleckKeepPeak.
 
-// Computes stereo balance (0 hard left .. 255 hard right) only for active note cells using a compact Hann FFT.
+struct ChannelActivations {
+    std::size_t frames = 0;
+    std::vector<float> note;  // frames * freqBins
+    std::vector<float> onset; // frames * freqBins
+};
+
+bool isEffectivelyMono(const std::vector<std::int16_t>& stereo) {
+    const std::size_t frames = stereo.size() / 2;
+    for (std::size_t i = 0; i < frames; ++i) {
+        if (std::abs(int(stereo[2 * i]) - int(stereo[2 * i + 1])) > 16) return false;
+    }
+    return true;
+}
+
+std::vector<float> resampleSingleChannel(const std::vector<std::int16_t>& stereo, unsigned rate,
+                                         std::optional<SampleLoop> loop, std::size_t extraTailSamples,
+                                         int channel) {
+    if (stereo.size() < 2 || rate == 0) return {};
+    Pcm pcm{stereo};
+    if (loop && loop->end >= pcm.frames && loop->start < pcm.frames) pcm.loopStart = loop->start;
+
+    const auto outBase = std::size_t(std::llround(double(pcm.frames) * double(sampleRate) / double(rate)));
+    const auto outTotal = outBase + (pcm.loopStart < pcm.frames ? extraTailSamples : 0);
+    std::vector<float> mono(outTotal, 0.0f);
+
+    const auto readSample = [&](std::ptrdiff_t idx) -> float {
+        if (idx < 0) return 0.0f;
+        const auto frame = pcm.at(std::size_t(idx));
+        if (frame >= pcm.frames) return 0.0f;
+        if (channel == 0) return float(pcm.stereo[2 * frame]) / 32768.0f;
+        if (channel == 1) return float(pcm.stereo[2 * frame + 1]) / 32768.0f;
+        return 0.5f * (float(pcm.stereo[2 * frame]) + float(pcm.stereo[2 * frame + 1])) / 32768.0f;
+    };
+
+    if (rate == sampleRate) {
+        for (std::size_t i = 0; i < outTotal; ++i) mono[i] = readSample(std::ptrdiff_t(i));
+        return mono;
+    }
+
+    const double ratio = double(rate) / double(sampleRate);
+    const double cutoff = std::min(1.0, double(sampleRate) / double(rate)) * 0.92;
+    constexpr int halfCrossings = 8;
+    const int halfTaps = int(std::ceil(halfCrossings / cutoff));
+
+    for (std::size_t i = 0; i < outTotal; ++i) {
+        const double center = double(i) * ratio;
+        const auto base = std::ptrdiff_t(std::floor(center));
+        double sum = 0.0;
+        double weightSum = 0.0;
+        for (int tap = -halfTaps; tap <= halfTaps; ++tap) {
+            const double x = double(base + tap) - center;
+            const double u = x * cutoff;
+            if (std::abs(u) >= double(halfCrossings)) continue;
+            const double sinc = std::abs(u) < 1e-8 ? 1.0 : std::sin(pi * u) / (pi * u);
+            const double win = 0.5 + 0.5 * std::cos(pi * u / double(halfCrossings));
+            const double w = sinc * win;
+            sum += w * double(readSample(base + tap));
+            weightSum += w;
+        }
+        mono[i] = weightSum > 1e-12 ? float(sum / weightSum) : 0.0f;
+    }
+    return mono;
+}
+
+// Computes stereo balance (0 hard left .. 255 hard right) from the real PCM L/R energy at active cells.
+// Needed because Basic Pitch normalizes each channel internally, so a panned clean tone gets similar model
+// activations on both sides.
 void estimateStereoBalance(const std::vector<std::int16_t>& stereo, unsigned rate,
                            std::optional<SampleLoop> loop, const std::atomic<bool>* cancel,
                            Spectrogram& grid) {
@@ -44,8 +116,8 @@ void estimateStereoBalance(const std::vector<std::int16_t>& stereo, unsigned rat
     std::vector<Complex> z(size);
     for (std::size_t row = 0; row < grid.rows; ++row) {
         if (cancel && cancel->load()) return;
-        bool any = false;
         const auto base = row * spectrumKeys;
+        bool any = false;
         for (int k = 0; k < spectrumKeys; ++k) {
             if (grid.level[base + std::size_t(k)] > 0) {
                 any = true;
@@ -84,65 +156,96 @@ void estimateStereoBalance(const std::vector<std::int16_t>& stereo, unsigned rat
     }
 }
 
+bool inferChannel(const std::vector<float>& mono, const std::atomic<bool>* cancel, ChannelActivations& out) {
+    out = {};
+    if (mono.empty()) return false;
+
+    const std::size_t originalLength = mono.size();
+    const std::size_t padLeft = overlapSamples / 2; // 3840 samples
+    std::vector<float> padded(padLeft + originalLength, 0.0f);
+    std::copy(mono.begin(), mono.end(), padded.begin() + std::ptrdiff_t(padLeft));
+
+    std::vector<float> windowInput(windowSamples, 0.0f);
+    RawWindow raw;
+
+    for (std::size_t offset = 0; offset < padded.size(); offset += hopSamples) {
+        if (cancel && cancel->load()) return false;
+        const std::size_t availableSamples = std::min(windowSamples, padded.size() - offset);
+        std::copy_n(padded.begin() + std::ptrdiff_t(offset), availableSamples, windowInput.begin());
+        if (availableSamples < windowSamples)
+            std::fill(windowInput.begin() + std::ptrdiff_t(availableSamples), windowInput.end(), 0.0f);
+
+        // Skip truly silent windows so Basic Pitch's internal normalization cannot amplify bias into fake notes.
+        float peak = 0.0f;
+        for (float s : windowInput) peak = std::max(peak, std::abs(s));
+        if (peak < 1e-4f) {
+            out.note.resize(out.note.size() + keptFramesPerWindow * freqBins, 0.0f);
+            out.onset.resize(out.onset.size() + keptFramesPerWindow * freqBins, 0.0f);
+            continue;
+        }
+
+        if (!detail::runWindow(windowInput.data(), raw)) return false;
+
+        const auto srcBegin = halfOverlapFrames * freqBins;
+        const auto srcEnd = (windowFrames - halfOverlapFrames) * freqBins;
+        out.note.insert(out.note.end(), raw.note.begin() + std::ptrdiff_t(srcBegin),
+                        raw.note.begin() + std::ptrdiff_t(srcEnd));
+        out.onset.insert(out.onset.end(), raw.onset.begin() + std::ptrdiff_t(srcBegin),
+                         raw.onset.begin() + std::ptrdiff_t(srcEnd));
+    }
+
+    const auto totalPossible = out.note.size() / freqBins;
+    out.frames = std::min(totalPossible,
+                          std::size_t((double(originalLength) / double(hopSamples)) * double(keptFramesPerWindow)));
+    return out.frames >= 3;
+}
+
+// Finds the fractional unwrapped Basic Pitch frame index corresponding to timestamp `sec`.
+double secondsToFrame(double sec) {
+    const double winDur = double(hopSamples) / double(sampleRate);
+    const double frameDur = double(fftHop) / double(sampleRate);
+    if (sec <= 0.0) return 0.0;
+    const double winIdx = std::floor(sec / winDur);
+    const double rem = sec - winIdx * winDur;
+    const double inWin = std::min(double(keptFramesPerWindow - 1), rem / frameDur);
+    return winIdx * double(keptFramesPerWindow) + inWin;
+}
+
+// Maps continuous Basic Pitch note probabilities [0..1] onto AudioRoll's 0..255 scale so quiet real notes stay visible
+// while noise below noteFloor stays black.
+std::uint8_t probabilityToLevel(float prob, float onset) {
+    if (prob < noteFloor) return 0;
+    float norm = 0.0f;
+    if (prob < noteSolid) {
+        // Soft fade-in zone (118..138 matches shownFloor - shownEdge .. shownFloor + shownEdge).
+        const float t = (prob - noteFloor) / (noteSolid - noteFloor);
+        norm = 0.465f + t * 0.085f;
+    } else {
+        const float t = std::clamp((prob - noteSolid) / (noteCeiling - noteSolid), 0.0f, 1.0f);
+        norm = 0.55f + t * 0.40f;
+    }
+    if (onset >= onsetAccentFloor) {
+        const float accent = std::clamp((onset - onsetAccentFloor) / 0.45f, 0.0f, 1.0f) * 0.12f;
+        norm = std::min(1.0f, norm + accent);
+    }
+    return std::uint8_t(std::lround(std::clamp(norm, 0.0f, 1.0f) * 255.0f));
+}
+
 } // namespace
 
 namespace detail {
 
 std::vector<float> resampleMono(const std::vector<std::int16_t>& stereo, unsigned rate,
                                 std::optional<SampleLoop> loop, std::size_t extraTailSamples) {
-    if (stereo.size() < 2 || rate == 0) return {};
-    Pcm pcm{stereo};
-    if (loop && loop->end >= pcm.frames && loop->start < pcm.frames) pcm.loopStart = loop->start;
-
-    const auto outBase = std::size_t(std::llround(double(pcm.frames) * double(sampleRate) / double(rate)));
-    const auto outTotal = outBase + (pcm.loopStart < pcm.frames ? extraTailSamples : 0);
-    std::vector<float> mono(outTotal, 0.0f);
-
-    const auto readSample = [&](std::ptrdiff_t idx) -> float {
-        if (idx < 0) return 0.0f;
-        const auto frame = pcm.at(std::size_t(idx));
-        if (frame >= pcm.frames) return 0.0f;
-        return 0.5f * (float(pcm.stereo[2 * frame]) + float(pcm.stereo[2 * frame + 1])) / 32768.0f;
-    };
-
-    if (rate == sampleRate) {
-        for (std::size_t i = 0; i < outTotal; ++i) mono[i] = readSample(std::ptrdiff_t(i));
-        return mono;
-    }
-
-    // Windowed-sinc resampler with anti-aliasing low-pass when downsampling.
-    const double ratio = double(rate) / double(sampleRate);
-    const double cutoff = std::min(1.0, double(sampleRate) / double(rate)) * 0.92;
-    constexpr int halfCrossings = 8;
-    const int halfTaps = int(std::ceil(halfCrossings / cutoff));
-
-    for (std::size_t i = 0; i < outTotal; ++i) {
-        const double center = double(i) * ratio;
-        const auto base = std::ptrdiff_t(std::floor(center));
-        double sum = 0.0;
-        double weightSum = 0.0;
-        for (int tap = -halfTaps; tap <= halfTaps; ++tap) {
-            const double x = double(base + tap) - center;
-            const double u = x * cutoff;
-            if (std::abs(u) >= double(halfCrossings)) continue;
-            const double sinc = std::abs(u) < 1e-8 ? 1.0 : std::sin(pi * u) / (pi * u);
-            const double win = 0.5 + 0.5 * std::cos(pi * u / double(halfCrossings));
-            const double w = sinc * win;
-            sum += w * double(readSample(base + tap));
-            weightSum += w;
-        }
-        mono[i] = weightSum > 1e-12 ? float(sum / weightSum) : 0.0f;
-    }
-    return mono;
+    return resampleSingleChannel(stereo, rate, loop, extraTailSamples, -1);
 }
 
+// Exact timestamp for unwrapped frames (142 kept frames per 36164-sample window hop, zero cumulative drift).
 double frameToSeconds(std::size_t frame) {
-    const double original = double(frame) * (double(fftHop) / double(sampleRate));
-    const double windowNumber = std::floor(double(frame) / double(windowFrames));
-    const double windowOffset = (double(fftHop) / double(sampleRate)) *
-                                    (double(windowFrames) - double(windowSamples) / double(fftHop)) +
-                                magicAlignmentOffset;
-    return std::max(0.0, original - windowOffset * windowNumber);
+    const std::size_t windowIdx = frame / keptFramesPerWindow;
+    const std::size_t frameInWindow = frame % keptFramesPerWindow;
+    return double(windowIdx) * (double(hopSamples) / double(sampleRate)) +
+           double(frameInWindow) * (double(fftHop) / double(sampleRate));
 }
 
 std::vector<NoteEvent> decodeNotes(const float* frames, const float* onsets, std::size_t nFrames,
@@ -180,7 +283,6 @@ std::vector<NoteEvent> decodeNotes(const float* frames, const float* onsets, std
     }
 
     // Strict local maxima along the time axis (matches scipy.signal.argrelmax(..., axis=0)).
-    // Iterated backwards in time to match Basic Pitch's onset pass.
     std::vector<float> remaining(frames, frames + total);
     for (std::size_t t = nFrames - 1; t-- > 1;) {
         for (std::size_t f = 0; f < freqBins; ++f) {
@@ -227,7 +329,6 @@ std::vector<NoteEvent> decodeNotes(const float* frames, const float* onsets, std
             const std::size_t f = bestIdx % freqBins;
             remaining[bestIdx] = 0.0f;
 
-            // Forward pass.
             std::size_t i = tMid + 1;
             int k = 0;
             while (i + 1 < nFrames && k < options.energyTolerance) {
@@ -240,7 +341,6 @@ std::vector<NoteEvent> decodeNotes(const float* frames, const float* onsets, std
             }
             const std::size_t iEnd = (i > 0 && i - 1 > std::size_t(k)) ? (i - 1 - std::size_t(k)) : tMid;
 
-            // Backward pass.
             std::ptrdiff_t b = std::ptrdiff_t(tMid) - 1;
             int kb = 0;
             while (b > 0 && kb < options.energyTolerance) {
@@ -276,47 +376,22 @@ Spectrogram analyze(const std::vector<std::int16_t>& stereo, unsigned rate,
     const std::size_t origFrames = stereo.size() / 2;
     const bool wraps = loop && loop->end >= origFrames && loop->start < origFrames;
     const std::size_t extraTail = wraps ? sampleRate : 0; // ~1 s past loop end for clean boundary context.
+    const bool monoInput = isEffectivelyMono(stereo);
 
-    const auto mono = detail::resampleMono(stereo, rate, loop, extraTail);
-    if (mono.empty() || (cancel && cancel->load())) return {};
-
-    const std::size_t originalLength = mono.size();
-    const std::size_t padLeft = overlapSamples / 2; // 3840 samples
-    std::vector<float> padded(padLeft + originalLength, 0.0f);
-    std::copy(mono.begin(), mono.end(), padded.begin() + std::ptrdiff_t(padLeft));
-
-    constexpr std::size_t nOlap = overlappingFrames / 2; // 15
-    constexpr std::size_t keptFrames = windowFrames - overlappingFrames; // 142
-
-    std::vector<float> allNotes;
-    std::vector<float> allOnsets;
-    std::vector<float> windowInput(windowSamples, 0.0f);
-    RawWindow raw;
-
-    for (std::size_t offset = 0; offset < padded.size(); offset += hopSamples) {
-        if (cancel && cancel->load()) return {};
-        const std::size_t availableSamples = std::min(windowSamples, padded.size() - offset);
-        std::copy_n(padded.begin() + std::ptrdiff_t(offset), availableSamples, windowInput.begin());
-        if (availableSamples < windowSamples)
-            std::fill(windowInput.begin() + std::ptrdiff_t(availableSamples), windowInput.end(), 0.0f);
-
-        if (!detail::runWindow(windowInput.data(), raw)) return {};
-
-        const auto srcBegin = nOlap * freqBins;
-        const auto srcEnd = (windowFrames - nOlap) * freqBins;
-        allNotes.insert(allNotes.end(), raw.note.begin() + std::ptrdiff_t(srcBegin),
-                        raw.note.begin() + std::ptrdiff_t(srcEnd));
-        allOnsets.insert(allOnsets.end(), raw.onset.begin() + std::ptrdiff_t(srcBegin),
-                         raw.onset.begin() + std::ptrdiff_t(srcEnd));
+    ChannelActivations leftAct, rightAct;
+    if (monoInput) {
+        const auto mono = resampleSingleChannel(stereo, rate, loop, extraTail, -1);
+        if (mono.empty() || !inferChannel(mono, cancel, leftAct)) return {};
+    } else {
+        const auto left = resampleSingleChannel(stereo, rate, loop, extraTail, 0);
+        if (left.empty() || !inferChannel(left, cancel, leftAct)) return {};
+        const auto right = resampleSingleChannel(stereo, rate, loop, extraTail, 1);
+        if (right.empty() || !inferChannel(right, cancel, rightAct)) return {};
     }
-
-    const auto totalPossible = allNotes.size() / freqBins;
-    const auto expectedFrames = std::min(totalPossible,
-                                         std::size_t((double(originalLength) / double(hopSamples)) * double(keptFrames)));
-    if (expectedFrames < 3 || (cancel && cancel->load())) return {};
-
-    auto notes = detail::decodeNotes(allNotes.data(), allOnsets.data(), expectedFrames);
     if (cancel && cancel->load()) return {};
+
+    const std::size_t nFrames = monoInput ? leftAct.frames : std::min(leftAct.frames, rightAct.frames);
+    if (nFrames < 3) return {};
 
     const auto hopFrames = std::max<std::size_t>(1, std::size_t(std::lround(rate * spectrumHop)));
     grid.hop = double(hopFrames) / double(rate);
@@ -324,33 +399,66 @@ Spectrogram analyze(const std::vector<std::int16_t>& stereo, unsigned rate,
     grid.level.assign(grid.rows * spectrumKeys, 0);
     grid.balance.assign(grid.rows * spectrumKeys, 128);
 
-    std::sort(notes.begin(), notes.end(), [](const NoteEvent& a, const NoteEvent& b) {
-        if (a.midiPitch != b.midiPitch) return a.midiPitch < b.midiPitch;
-        return a.startFrame < b.startFrame;
-    });
+    std::vector<float> keyProb(grid.rows, 0.0f);
+    std::vector<float> keyOnset(grid.rows, 0.0f);
 
-    for (std::size_t i = 0; i < notes.size(); ++i) {
-        const auto& ev = notes[i];
-        if (ev.midiPitch < spectrumFirstKey || ev.midiPitch > spectrumLastKey) continue;
-        const std::size_t key = std::size_t(ev.midiPitch - spectrumFirstKey);
+    const auto sampleAt = [](const std::vector<float>& buf, std::size_t frames, double pos, std::size_t bin) {
+        const double clamped = std::clamp(pos, 0.0, double(frames - 1));
+        const auto i0 = std::size_t(std::floor(clamped));
+        const auto i1 = std::min(frames - 1, i0 + 1);
+        const float frac = float(clamped - double(i0));
+        return buf[i0 * freqBins + bin] * (1.0f - frac) + buf[i1 * freqBins + bin] * frac;
+    };
 
-        const double startSec = detail::frameToSeconds(ev.startFrame);
-        const double endSec = detail::frameToSeconds(ev.endFrame);
-        const std::size_t r0 = std::size_t(std::max(0.0, std::floor(startSec / grid.hop + 0.5)));
-        std::size_t r1 = std::min(grid.rows, std::size_t(std::max(0.0, std::floor(endSec / grid.hop + 0.5))));
-        if (r0 >= grid.rows || r1 <= r0) continue;
+    for (int key = 0; key < spectrumKeys; ++key) {
+        if (cancel && cancel->load()) return {};
+        const int midi = spectrumFirstKey + key;
+        if (midi < midiOffset || midi >= midiOffset + int(freqBins)) continue;
+        const std::size_t bin = std::size_t(midi - midiOffset);
 
-        // Leave a dark row between consecutive notes on the same key so re-articulations stay visually separated.
-        if (i + 1 < notes.size() && notes[i + 1].midiPitch == ev.midiPitch) {
-            const std::size_t nextR0 = std::size_t(std::max(0.0, std::floor(detail::frameToSeconds(notes[i + 1].startFrame) / grid.hop + 0.5)));
-            if (nextR0 > r0 + 1 && r1 >= nextR0) r1 = nextR0 - 1;
+        for (std::size_t r = 0; r < grid.rows; ++r) {
+            const double pos = secondsToFrame(double(r) * grid.hop);
+            const float lp = sampleAt(leftAct.note, nFrames, pos, bin);
+            const float lo = sampleAt(leftAct.onset, nFrames, pos, bin);
+            if (monoInput) {
+                keyProb[r] = lp;
+                keyOnset[r] = lo;
+            } else {
+                const float rp = sampleAt(rightAct.note, nFrames, pos, bin);
+                const float ro = sampleAt(rightAct.onset, nFrames, pos, bin);
+                keyProb[r] = std::max(lp, rp);
+                keyOnset[r] = std::max(lo, ro);
+            }
         }
 
-        const float norm = std::clamp((ev.amplitude - 0.25f) / 0.65f, 0.0f, 1.0f);
-        const std::uint8_t baseLevel = std::uint8_t(std::lround(float(drawnLevel) + norm * float(255 - drawnLevel)));
-        for (std::size_t r = r0; r < r1; ++r) {
-            auto& cell = grid.level[r * spectrumKeys + key];
-            cell = std::max(cell, baseLevel);
+        // Bridge 1-2 row dips inside confident notes without carving dark flash holes.
+        for (std::size_t r = 1; r + 1 < grid.rows; ++r) {
+            if (keyProb[r] >= noteFloor || keyProb[r - 1] < noteFloor) continue;
+            std::size_t next = r;
+            while (next < grid.rows && keyProb[next] < noteFloor && next - r <= 2) ++next;
+            if (next < grid.rows && keyProb[next] >= noteFloor && next - r <= 2) {
+                const float fill = std::min(keyProb[r - 1], keyProb[next]);
+                for (std::size_t k = r; k < next; ++k) keyProb[k] = std::max(keyProb[k], fill);
+            }
+        }
+
+        // Drop faint flecks shorter than minRunRows (~30 ms) unless strongly confident.
+        for (std::size_t r = 0; r < grid.rows;) {
+            if (keyProb[r] < noteFloor) {
+                ++r;
+                continue;
+            }
+            std::size_t end = r;
+            float peak = 0.0f;
+            for (; end < grid.rows && keyProb[end] >= noteFloor; ++end) peak = std::max(peak, keyProb[end]);
+            const bool keep = (end - r >= minRunRows) || peak >= fleckKeepPeak;
+            if (keep) {
+                for (std::size_t k = r; k < end; ++k) {
+                    const auto idx = k * spectrumKeys + std::size_t(key);
+                    grid.level[idx] = probabilityToLevel(keyProb[k], keyOnset[k]);
+                }
+            }
+            r = end;
         }
     }
 
