@@ -22,8 +22,9 @@ constexpr std::size_t minRunRows = 5;   // ~50 ms minimum bar length unless flec
 
 struct ChannelActivations {
     std::size_t frames = 0;
-    std::vector<float> note;  // frames * freqBins
-    std::vector<float> onset; // frames * freqBins
+    std::vector<float> note;    // frames * freqBins
+    std::vector<float> onset;   // frames * freqBins
+    std::vector<float> contour; // frames * contourBins
 };
 
 bool isEffectivelyMono(const std::vector<std::int16_t>& stereo) {
@@ -181,6 +182,7 @@ bool inferChannel(const std::vector<float>& mono, const std::atomic<bool>* cance
         if (peak < 1e-4f) {
             out.note.resize(out.note.size() + keptFramesPerWindow * freqBins, 0.0f);
             out.onset.resize(out.onset.size() + keptFramesPerWindow * freqBins, 0.0f);
+            out.contour.resize(out.contour.size() + keptFramesPerWindow * contourBins, 0.0f);
             continue;
         }
 
@@ -192,6 +194,10 @@ bool inferChannel(const std::vector<float>& mono, const std::atomic<bool>* cance
                         raw.note.begin() + std::ptrdiff_t(srcEnd));
         out.onset.insert(out.onset.end(), raw.onset.begin() + std::ptrdiff_t(srcBegin),
                          raw.onset.begin() + std::ptrdiff_t(srcEnd));
+        const auto cBegin = halfOverlapFrames * contourBins;
+        const auto cEnd = (windowFrames - halfOverlapFrames) * contourBins;
+        out.contour.insert(out.contour.end(), raw.contour.begin() + std::ptrdiff_t(cBegin),
+                           raw.contour.begin() + std::ptrdiff_t(cEnd));
     }
 
     const auto totalPossible = out.note.size() / freqBins;
@@ -365,6 +371,117 @@ std::vector<NoteEvent> decodeNotes(const float* frames, const float* onsets, std
     return events;
 }
 
+std::vector<PitchContour> extractContours(const float* contours, std::size_t nFrames,
+                                          const Spectrogram& grid) {
+    std::vector<PitchContour> result;
+    if (!contours || nFrames < 3 || grid.rows < 5) return result;
+
+    constexpr int radius = 5;           // ±5 bins = ±1.67 semitones around note center.
+    constexpr float sigma = 2.6f;       // Gaussian anchor width in contour bins.
+    constexpr float minSalience = 0.20f;
+    constexpr float maxJumpSemitones = 1.25f;
+    constexpr std::size_t minContourRows = 5;
+
+    std::array<float, 2 * radius + 1> gauss{};
+    for (int d = -radius; d <= radius; ++d)
+        gauss[std::size_t(d + radius)] = std::exp(-0.5f * float(d * d) / (sigma * sigma));
+
+    auto sampleBin = [&](double pos, int bin) -> float {
+        if (bin < 0 || bin >= int(contourBins)) return 0.0f;
+        const double clamped = std::clamp(pos, 0.0, double(nFrames - 1));
+        const auto i0 = std::size_t(std::floor(clamped));
+        const auto i1 = std::min(nFrames - 1, i0 + 1);
+        const float frac = float(clamped - double(i0));
+        return contours[i0 * contourBins + std::size_t(bin)] * (1.0f - frac) +
+               contours[i1 * contourBins + std::size_t(bin)] * frac;
+    };
+
+    std::vector<float> rawPitch;
+    std::vector<float> rawStrength;
+    std::vector<float> smoothPitch;
+
+    for (int key = 0; key < spectrumKeys; ++key) {
+        const int midi = spectrumFirstKey + key;
+        if (midi < midiOffset || midi >= midiOffset + int(freqBins)) continue;
+        const int centerBin = (midi - midiOffset) * 3 + 1; // Central bin of the 3-bin-per-semitone triplet.
+
+        for (std::size_t r = 0; r < grid.rows;) {
+            if (grid.level[r * spectrumKeys + std::size_t(key)] == 0) {
+                ++r;
+                continue;
+            }
+            const std::size_t runStart = r;
+            while (r < grid.rows && grid.level[r * spectrumKeys + std::size_t(key)] > 0) ++r;
+            const std::size_t runEnd = r;
+
+            // Walk the active note run and emit continuous pitch segments split on gaps or large jumps.
+            std::size_t segStart = runStart;
+            rawPitch.clear();
+            rawStrength.clear();
+
+            auto flush = [&] {
+                if (rawPitch.size() >= minContourRows) {
+                    smoothPitch.resize(rawPitch.size());
+                    for (std::size_t i = 0; i < rawPitch.size(); ++i) {
+                        const float prev = i > 0 ? rawPitch[i - 1] : rawPitch[i];
+                        const float next = i + 1 < rawPitch.size() ? rawPitch[i + 1] : rawPitch[i];
+                        smoothPitch[i] = 0.25f * prev + 0.5f * rawPitch[i] + 0.25f * next;
+                    }
+                    result.push_back({std::uint32_t(segStart), smoothPitch, rawStrength});
+                }
+                rawPitch.clear();
+                rawStrength.clear();
+            };
+
+            for (std::size_t row = runStart; row < runEnd; ++row) {
+                const double pos = secondsToFrame(double(row) * grid.hop);
+                const int lo = std::max(0, centerBin - radius);
+                const int hi = std::min(int(contourBins) - 1, centerBin + radius);
+
+                int bestBin = -1;
+                float bestWeighted = 0.0f;
+                float bestRaw = 0.0f;
+                for (int b = lo; b <= hi; ++b) {
+                    const float val = sampleBin(pos, b);
+                    const float w = val * gauss[std::size_t(b - centerBin + radius)];
+                    if (w > bestWeighted) {
+                        bestWeighted = w;
+                        bestRaw = val;
+                        bestBin = b;
+                    }
+                }
+
+                if (bestBin < 0 || bestRaw < minSalience) {
+                    flush();
+                    continue;
+                }
+
+                // Parabolic sub-bin interpolation across weighted neighbours for smooth cent resolution.
+                float offset = 0.0f;
+                if (bestBin > lo && bestBin < hi) {
+                    const float wl = sampleBin(pos, bestBin - 1) * gauss[std::size_t(bestBin - 1 - centerBin + radius)];
+                    const float wr = sampleBin(pos, bestBin + 1) * gauss[std::size_t(bestBin + 1 - centerBin + radius)];
+                    const float denom = wl - 2.0f * bestWeighted + wr;
+                    if (denom < -1e-6f) offset = std::clamp(0.5f * (wl - wr) / denom, -0.5f, 0.5f);
+                }
+
+                const float pitch = float(midiOffset) + (float(bestBin - 1) + offset) / 3.0f;
+                const float strength = std::clamp((bestRaw - minSalience) / 0.50f, 0.0f, 1.0f);
+
+                if (!rawPitch.empty() && std::abs(pitch - rawPitch.back()) > maxJumpSemitones) {
+                    flush();
+                }
+                if (rawPitch.empty()) segStart = row;
+                rawPitch.push_back(pitch);
+                rawStrength.push_back(strength);
+            }
+            flush();
+        }
+    }
+
+    return result;
+}
+
 } // namespace detail
 
 Spectrogram analyze(const std::vector<std::int16_t>& stereo, unsigned rate,
@@ -462,6 +579,16 @@ Spectrogram analyze(const std::vector<std::int16_t>& stereo, unsigned rate,
         }
     }
 
+    // Build combined stereo contour activation matrix [nFrames x contourBins] and extract smooth pitch ribbons.
+    if (monoInput) {
+        grid.contours = detail::extractContours(leftAct.contour.data(), nFrames, grid);
+    } else {
+        std::vector<float> combinedContour(nFrames * contourBins, 0.0f);
+        for (std::size_t i = 0; i < combinedContour.size(); ++i)
+            combinedContour[i] = std::max(leftAct.contour[i], rightAct.contour[i]);
+        grid.contours = detail::extractContours(combinedContour.data(), nFrames, grid);
+    }
+    if (cancel && cancel->load()) return {};
     estimateStereoBalance(stereo, rate, loop, cancel, grid);
     if (cancel && cancel->load()) return {};
     audioroll::detail::chooseRange(grid, StreamAnalysis::Detailed, cancel);

@@ -28,6 +28,13 @@ enum class StreamAnalysis { Fast, Detailed, Aer, BasicPitch };
 // key, decoded over the whole stream, whose per-cell evidence weighs level, pitch evidence and the notes below.
 enum class NoteTracker { Rules, Hmm };
 
+// A continuous pitch curve (e.g., vocal vibrato, scoop, slide, or pitch bend) sampled at the roll's row rate.
+struct PitchContour {
+    std::uint32_t startRow = 0;  // First row index in Spectrogram.
+    std::vector<float> pitch;    // Fractional MIDI pitch per row (e.g., 69.35 = A4 + 35 cents).
+    std::vector<float> strength; // Confidence/salience per row in [0, 1].
+};
+
 struct Spectrogram {
     double hop = spectrumHop;
     std::size_t rows = 0;
@@ -36,6 +43,8 @@ struct Spectrogram {
     std::vector<std::uint8_t> level, balance;
     std::vector<std::uint8_t> percussion; // rows * percussionBands, independent of piano pitch and analysis mode.
     std::vector<std::uint8_t> percussionKey; // Display key per band and row, latched for each impact/tail.
+    // Optional continuous pitch ribbons (populated by Basic Pitch from its 1/3-semitone contour head).
+    std::vector<PitchContour> contours;
     // Detailed mode only: each cell's level as fitted, before note tracking, and its pitch evidence, kept so the notes
     // can be tracked again under new hints without listening to the stream again.
     std::vector<std::uint8_t> fitted, evidence;

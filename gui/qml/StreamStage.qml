@@ -17,6 +17,7 @@ ColumnLayout {
         category: "StreamStage"
         property bool showWaveform: false
         property bool showPercussion: true
+        property bool showContours: true
     }
 
     FileDialog {
@@ -55,6 +56,13 @@ ColumnLayout {
                 on: settings.showPercussion
                 onClicked: settings.showPercussion = !settings.showPercussion
                 tip: qsTr("Blend percussion into the roll. Different impacts use different keys based on their frequency content.")
+            }
+            ToggleButton {
+                visible: !root.studio.usingMidi && root.studio.analysisMode === 3
+                text: qsTr("Contours")
+                on: settings.showContours
+                onClicked: settings.showContours = !settings.showContours
+                tip: qsTr("Overlay continuous pitch ribbons for vibrato, slides, and pitch bends detected by Basic Pitch.")
             }
             ToggleButton {
                 visible: !root.studio.usingMidi && root.studio.analysisMode === 1
@@ -154,6 +162,7 @@ ColumnLayout {
                 anchors.fill: parent
                 studio: root.studio
                 showPercussion: settings.showPercussion
+                showContours: settings.showContours
             }
             KeyLabels { roll: roll }
         }
