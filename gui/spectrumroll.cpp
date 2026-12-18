@@ -438,7 +438,10 @@ void SpectrumRoll::syncTiles(Scene& scene) {
         while (!scene.tiles.empty()) drop(scene.tiles.begin());
         dirtyTiles_ = false;
     }
-    if (!grid_ || grid_->empty()) return;
+    if (!grid_ || grid_->empty()) {
+        syncContours(scene, false, 0, 0, 0, 0); // an empty grid takes its ribbons away too
+        return;
+    }
     const auto span = tileRows * grid_->hop;
     const auto count = int((grid_->rows + tileRows - 1) / tileRows);
     const auto lastRow = double(grid_->rows - 1) * grid_->hop;
