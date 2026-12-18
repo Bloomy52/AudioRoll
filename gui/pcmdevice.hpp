@@ -25,6 +25,8 @@ public:
     // The frame being heard while `buffered` frames wait in the sink, looking back across a loop wrap.
     double audibleFrame(std::uint64_t buffered) const;
     void seek(std::uint64_t frame);
+    // Frames handed to the sink since the last seek.
+    std::uint64_t served() const;
     void setRepeat(bool repeat) { repeat_.store(repeat); }
     // Linear gain applied to what is served, from the next read on, before its conversion to 16 bits.
     void setGain(double gain) noexcept { gain_.store(float(gain)); }

@@ -180,6 +180,9 @@ public:
     double autoGainDb() const { return current_ ? current_->autoGainDb : 0.0; }
 
     double position() const;
+    // True once the output is really delivering sound after a play or seek. Until then the picture must wait for it,
+    // not run ahead on the wall clock and be pulled back.
+    bool audioAdvancing() const;
     double audiblePosition() const;
     bool canPlay() const { return current_ != nullptr && !current_->pcm.empty(); }
     bool canRenderWav() const { return canPlay(); }
@@ -307,10 +310,16 @@ private:
     void startAudio();
     void teardownAudio();
     bool startSink();
+    // Starts the output on a paused seek and suspends it at once, so it is filled and play only has to resume.
+    void primeSink();
     void playbackFailed();
     void tick();
     double playbackGain() const;
-    void resetClock() { clockValid_ = false; }
+    void resetClock() {
+        clockValid_ = false;
+        advancing_ = false;
+        lastHeard_ = -1;
+    }
     // Frames the stereo sink holds that have not been heard yet.
     std::uint64_t sinkBuffered() const;
 
@@ -370,9 +379,12 @@ private:
     struct AudioTrace;
     std::unique_ptr<AudioTrace> audioTrace_;
     QTimer ticker_;
+    // Fires once scrubbing settles, to prime the paused sink without restarting it for every mouse move.
+    QTimer primeTimer_;
     QElapsedTimer clock_;
     mutable double clockPosition_ = 0, clockAt_ = 0, clockStart_ = -1;
-    mutable bool clockValid_ = false;
+    mutable bool clockValid_ = false, advancing_ = false;
+    mutable double lastHeard_ = -1, lastHeardAt_ = 0;
     // Frames still queued in the sink when it was suspended: Qt reports no free space while suspended.
     std::uint64_t suspendedBuffered_ = 0;
 };

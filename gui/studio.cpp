@@ -107,6 +107,9 @@ Studio::Studio(QObject* parent) : QObject(parent), filter_() {
             spatialHeadTrackingSupported() && settings.value("SpatialAudio/headTracking", false).toBool();
     }
     filter_.setSourceModel(&sourceModel_);
+    primeTimer_.setSingleShot(true);
+    primeTimer_.setInterval(80);
+    connect(&primeTimer_, &QTimer::timeout, this, &Studio::primeSink);
     ticker_.setInterval(16);
     ticker_.setTimerType(Qt::PreciseTimer);
     clock_.start();
@@ -752,6 +755,17 @@ bool Studio::startSink() {
     return true;
 }
 
+void Studio::primeSink() {
+    primeTimer_.stop();
+    if (sink_ && sink_->state() != QAudio::StoppedState) return;
+    if (!sink_ || !device_ || playing_) return;
+    sink_->start(device_.get());
+    if (sink_->state() == QAudio::StoppedState || sink_->error() != QAudio::NoError) return;
+    sink_->suspend();
+    // Nothing queued has been heard, so everything served so far is still waiting in the sink.
+    suspendedBuffered_ = device_->served();
+}
+
 void Studio::playbackFailed() {
     ticker_.stop();
     if (spatial_) {
@@ -769,6 +783,7 @@ void Studio::playbackFailed() {
 }
 
 void Studio::teardownAudio() {
+    primeTimer_.stop();
     ticker_.stop();
     if (spatial_) {
         spatial_->stop();
@@ -802,10 +817,28 @@ std::uint64_t Studio::sinkBuffered() const {
     }
 }
 
+bool Studio::audioAdvancing() const {
+    if (!playing_) return false;
+    position();
+    return advancing_;
+}
+
 double Studio::position() const {
     const auto heard = audiblePosition();
     if (!playing_) return heard;
     const auto now = double(clock_.nsecsElapsed()) * 1e-9;
+    // The output counts as running once the heard position moves, and as stalled when it stops moving for a while.
+    if (!advancing_) {
+        if (lastHeard_ >= 0 && heard != lastHeard_) {
+            advancing_ = true;
+            lastHeardAt_ = now;
+        }
+    } else if (heard != lastHeard_) {
+        lastHeardAt_ = now;
+    } else if (now - lastHeardAt_ > 0.15) {
+        advancing_ = false;
+    }
+    lastHeard_ = heard;
     if (!clockValid_ || heard == clockStart_) {
         if (!clockValid_) clockStart_ = heard;
         clockValid_ = true;
@@ -824,6 +857,7 @@ double Studio::position() const {
 }
 
 void Studio::play() {
+    primeTimer_.stop();
     if (spatial_) {
         if (playing_) return;
         if (spatial_->audibleFrame() >= double(spatial_->frames())) spatial_->seek(0);
@@ -842,6 +876,11 @@ void Studio::play() {
         return;
     }
     if (playing_) return;
+    // Frames handed to the sink are not frames heard: only discard the kept buffer once the audible position is the end.
+    if (sink_->state() == QAudio::SuspendedState && device_->audibleFrame(sinkBuffered()) >= double(device_->frames())) {
+        sink_->reset();
+        device_->seek(0);
+    }
     if (sink_->state() == QAudio::SuspendedState) {
         // Picks up right where pause left off, with the buffer it kept: no refill, no jump.
         sink_->resume();
@@ -887,6 +926,7 @@ void Studio::stop() {
     else if (device_) {
         if (sink_) sink_->reset();
         device_->seek(0);
+        primeTimer_.start();
     }
     emit positionChanged();
 }
@@ -919,6 +959,8 @@ void Studio::seek(double seconds) {
     if (resume) {
         if (startSink()) playing_ = true;
         else emit playingChanged();
+    } else {
+        primeTimer_.start();
     }
     emit positionChanged();
 }
