@@ -1,5 +1,6 @@
 #include "studio.hpp"
 
+#include "basic_pitch.hpp"
 #include "error.hpp"
 #include "loudness.hpp"
 #include "palette.hpp"
@@ -92,6 +93,7 @@ Studio::Studio(QObject* parent) : QObject(parent), filter_() {
         const QSettings settings;
         const int before = settings.value("StreamStage/detailedAnalysis", true).toBool() ? 1 : 0;
         analysisMode_ = StreamAnalysis(std::clamp(settings.value("StreamStage/analysis", before).toInt(), 0, 3));
+        if (analysisMode_ == StreamAnalysis::BasicPitch && !basicPitchAvailable()) analysisMode_ = StreamAnalysis::Detailed;
     }
     newTracker_ = QSettings().value("StreamStage/newTracker", false).toBool();
     autoVolume_ = QSettings().value("Playback/autoVolume", true).toBool();
@@ -401,8 +403,11 @@ void Studio::dropSpectrogram() {
     emit spectrogramChanged();
 }
 
+bool Studio::basicPitchAvailable() const { return basic_pitch::available(); }
+
 void Studio::setAnalysisMode(int mode) {
     if (mode < 0 || mode > 3 || mode == analysisMode()) return;
+    if (mode == int(StreamAnalysis::BasicPitch) && !basicPitchAvailable()) return;
     analysisMode_ = StreamAnalysis(mode);
     QSettings().setValue("StreamStage/analysis", mode);
     emit analysisModeChanged();

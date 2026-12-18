@@ -36,18 +36,24 @@ ColumnLayout {
             PillComboBox {
                 id: analysisMode
                 implicitWidth: 156
-                model: root.studio.hasMidi
-                    ? [qsTr("Fast analysis"), qsTr("Detailed notes"), qsTr("Acoustic events"), qsTr("Basic Pitch"), qsTr("From MIDI")]
-                    : [qsTr("Fast analysis"), qsTr("Detailed notes"), qsTr("Acoustic events"), qsTr("Basic Pitch")]
-                currentIndex: root.studio.rollSource
+                model: {
+                    const modes = [qsTr("Fast analysis"), qsTr("Detailed notes"), qsTr("Acoustic events")]
+                    if (root.studio.basicPitchAvailable) modes.push(qsTr("Basic Pitch"))
+                    if (root.studio.hasMidi) modes.push(qsTr("From MIDI"))
+                    return modes
+                }
+                // From MIDI is source 4; without Basic Pitch it sits one slot earlier in the list.
+                readonly property int midiSlot: root.studio.basicPitchAvailable ? 4 : 3
+                function slotOf(source) { return source === 4 ? midiSlot : source }
+                currentIndex: slotOf(root.studio.rollSource)
                 Accessible.name: qsTr("Audio note analysis")
                 ToolTip.visible: hovered
                 ToolTip.text: root.studio.hasMidi
                     ? qsTr("From MIDI draws the notes in the paired MIDI file. Pick an analysis to listen for them instead; the choice is remembered.")
                     : qsTr("Detailed notes reduces overtones and noise. Acoustic events rebuilds each note and drum hit over time. Basic Pitch uses CoreML to detect polyphonic notes and voices. Playback stays available while analysing.")
                 onActivated: index => {
-                    root.studio.rollSource = index
-                    currentIndex = Qt.binding(() => root.studio.rollSource)
+                    root.studio.rollSource = index === midiSlot ? 4 : index
+                    currentIndex = Qt.binding(() => slotOf(root.studio.rollSource))
                 }
             }
             ToggleButton {
