@@ -68,7 +68,7 @@ class Studio : public QObject {
     Q_PROPERTY(int analysisMode READ analysisMode WRITE setAnalysisMode NOTIFY analysisModeChanged)
     // Prototype: detailed notes tracked by the hidden Markov tracker instead of the rules. Saved; re-tracks in place.
     Q_PROPERTY(bool newTracker READ newTracker WRITE setNewTracker NOTIFY newTrackerChanged)
-    // Where an audio file's roll comes from: an analysisMode, or 3 for its MIDI sidecar.
+    // Where an audio file's roll comes from: an analysisMode, or 4 for its MIDI sidecar.
     Q_PROPERTY(int rollSource READ rollSource WRITE setRollSource NOTIFY rollSourceChanged)
     Q_PROPERTY(bool hasMidi READ hasMidi NOTIFY rollSourceChanged)
     Q_PROPERTY(bool usingMidi READ usingMidi NOTIFY rollSourceChanged)
@@ -164,7 +164,7 @@ public:
     bool hasMidi() const { return current_ && current_->midiPlan.has_value(); }
     bool usingMidi() const { return hasMidi() && !midiOverridden_; }
     QString midiName() const;
-    static constexpr int midiSource = 3;
+    static constexpr int midiSource = 4;
     int rollSource() const { return usingMidi() ? midiSource : analysisMode(); }
     void setRollSource(int source);
 
@@ -332,7 +332,7 @@ private:
         std::uint64_t generation = 0;
         bool newTracker = false;
     };
-    std::array<Analysis, 3> analyses_;
+    std::array<Analysis, 4> analyses_;
     Analysis& analysis(StreamAnalysis mode) { return analyses_[std::size_t(mode)]; }
     std::uint64_t analysisToken_ = 0;
     bool analysing_ = false;
