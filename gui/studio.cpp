@@ -797,10 +797,28 @@ std::uint64_t Studio::sinkBuffered() const {
     }
 }
 
+bool Studio::audioAdvancing() const {
+    if (!playing_) return false;
+    position();
+    return advancing_;
+}
+
 double Studio::position() const {
     const auto heard = audiblePosition();
     if (!playing_) return heard;
     const auto now = double(clock_.nsecsElapsed()) * 1e-9;
+    // The output counts as running once the heard position moves, and as stalled when it stops moving for a while.
+    if (!advancing_) {
+        if (lastHeard_ >= 0 && heard != lastHeard_) {
+            advancing_ = true;
+            lastHeardAt_ = now;
+        }
+    } else if (heard != lastHeard_) {
+        lastHeardAt_ = now;
+    } else if (now - lastHeardAt_ > 0.15) {
+        advancing_ = false;
+    }
+    lastHeard_ = heard;
     if (!clockValid_ || heard == clockStart_) {
         if (!clockValid_) clockStart_ = heard;
         clockValid_ = true;

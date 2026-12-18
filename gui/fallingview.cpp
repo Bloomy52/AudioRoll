@@ -120,7 +120,11 @@ void FallingView::updatePolish() {
     }
 
     const auto target = nowSeconds();
-    if (studio_ && studio_->playing() && !dragging_ && fling_ == 0) {
+    if (studio_ && studio_->playing() && !dragging_ && fling_ == 0 && !studio_->audioAdvancing()) {
+        // Play was pressed (or the output stalled) but no sound is coming out yet: hold the picture on what is
+        // heard, so it neither runs ahead of the audio nor gets pulled back when the audio finally starts.
+        view_ = target;
+    } else if (studio_ && studio_->playing() && !dragging_ && fling_ == 0) {
         // Frames reach the screen on a fixed beat, but this runs a little early or late each time. Moving by
         // whole refreshes and leaning on the studio's clock keeps every frame's step the same.
         const auto refresh = window() && window()->screen() ? 1 / std::max(30.0, window()->screen()->refreshRate()) : 1 / 60.0;
