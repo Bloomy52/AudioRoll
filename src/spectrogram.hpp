@@ -22,8 +22,8 @@ constexpr std::uint8_t percussionRangeLevel = 96;
 constexpr int percussionBands = 3; // Low, middle and high transient/noise activity; not drum instrument labels.
 
 // Aer (acoustic event reconstruction, aer.hpp) follows spectral partials through time and rebuilds the events behind
-// them before naming their pitches.
-enum class StreamAnalysis { Fast, Detailed, Aer };
+// them before naming their pitches. BasicPitch runs Spotify's lightweight Basic Pitch model natively via CoreML (macOS).
+enum class StreamAnalysis { Fast, Detailed, Aer, BasicPitch };
 // How detailed mode turns fitted levels into notes: hand-tuned rules, or (prototype) a two-state hidden Markov model per
 // key, decoded over the whole stream, whose per-cell evidence weighs level, pitch evidence and the notes below.
 enum class NoteTracker { Rules, Hmm };

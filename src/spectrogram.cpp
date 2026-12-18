@@ -2,6 +2,7 @@
 
 #include "aer.hpp"
 #include "analysis_dsp.hpp"
+#include "basic_pitch.hpp"
 
 #include <algorithm>
 #include <array>
@@ -940,8 +941,9 @@ Spectrogram analyzeSpectrogram(const std::vector<std::int16_t>& stereo, unsigned
     Spectrogram grid;
     const auto frames = stereo.size() / 2;
     if (!frames || rate < 8000 || (cancel && cancel->load())) return grid;
-    // A different way of listening altogether; hints and trackers belong to detailed mode.
+    // Different ways of listening altogether; hints and trackers belong to detailed mode.
     if (mode == StreamAnalysis::Aer) return aer::analyze(stereo, rate, cancel, loop);
+    if (mode == StreamAnalysis::BasicPitch) return basic_pitch::analyze(stereo, rate, cancel, loop);
     // Only a loop that runs to the end of the audio wraps there; any other stream reads silence past its end.
     Pcm pcm{stereo};
     if (loop && loop->end >= frames && loop->start < frames) pcm.loopStart = loop->start;

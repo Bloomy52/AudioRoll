@@ -43,6 +43,7 @@ Automation parse(const QStringList& args) {
             if (mode == "fast") result.analysis = 0;
             else if (mode == "detailed") result.analysis = 1;
             else if (mode == "aer") result.analysis = 2;
+            else if (mode == "basic-pitch" || mode == "basicpitch" || mode == "bp") result.analysis = 3;
         } else if (args[i] == "--video-size" && i + 1 < args.size()) {
             const auto parts = args[++i].split('x');
             if (parts.size() == 2) {
