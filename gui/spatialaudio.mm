@@ -4,6 +4,7 @@
 
 #import <AVFAudio/AVFAudio.h>
 #import <AVFoundation/AVFoundation.h>
+#import <Availability.h>
 #import <CoreMedia/CoreMedia.h>
 
 #include <algorithm>
@@ -305,7 +306,8 @@ bool connectNodes(AVAudioEngine* engine,
                   AVAudioNodeBus srcBus,
                   AVAudioNodeBus dstBus,
                   AVAudioFormat* format,
-                  QString& error) {
+                  [[maybe_unused]] QString& error) {
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 270000
     if (@available(macOS 27.0, *)) {
         NSError* nsErr = nil;
         if (![engine connect:src to:dst fromBus:srcBus toBus:dstBus format:format error:&nsErr]) {
@@ -314,6 +316,7 @@ bool connectNodes(AVAudioEngine* engine,
         }
         return true;
     }
+#endif
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
     [engine connect:src to:dst fromBus:srcBus toBus:dstBus format:format];
@@ -321,7 +324,9 @@ bool connectNodes(AVAudioEngine* engine,
     return true;
 }
 
-bool connectNodes(AVAudioEngine* engine, AVAudioNode* src, AVAudioNode* dst, AVAudioFormat* format, QString& error) {
+bool connectNodes(AVAudioEngine* engine, AVAudioNode* src, AVAudioNode* dst, AVAudioFormat* format,
+                  [[maybe_unused]] QString& error) {
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 270000
     if (@available(macOS 27.0, *)) {
         NSError* nsErr = nil;
         if (![engine connect:src to:dst format:format error:&nsErr]) {
@@ -330,6 +335,7 @@ bool connectNodes(AVAudioEngine* engine, AVAudioNode* src, AVAudioNode* dst, AVA
         }
         return true;
     }
+#endif
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
     [engine connect:src to:dst format:format];

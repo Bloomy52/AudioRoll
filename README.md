@@ -30,14 +30,18 @@ Requires macOS 12 or newer, `ffmpeg` and `ffprobe` are also required for video e
 brew install ffmpeg
 ```
 
-### Downloads -- Coming Soon!
-Downloads from GitHub Releases are coming soon! Stay tuned for updates!
-<!--
-Download the latest version from [GitHub Releases](https://github.com/Bloomy52/AudioRoll/releases/latest), unzip it, and open AudioRoll.app.
+### Downloads via GitHub Releases (recommended)
+
+Download the macOS arm64 ZIP from [GitHub Releases](https://github.com/Bloomy52/AudioRoll/releases/latest), unzip it, and open AudioRoll.app.
 
 > [!WARNING]
 > macOS builds are not notarized by Apple, so macOS will block the app the first time. To open AudioRoll, try to open it, then go to System Settings > Privacy & Security, scroll down and click "Open Anyway".
--->
+
+**GitHub Attestations**: This app has been attested by GitHub. You can verify the attestation by using the following command:
+```bash
+gh attestation verify <artifact-path> --owner Bloomy52
+```
+**macOS Users**: macOS sometimes likes to automatically decompress ZIP files downloaded from Safari. As such, running the attestation command may fail. Just a heads-up.
 
 ### Building from source
 
@@ -119,7 +123,7 @@ The tests cover the spectrogram and AER analysis, roll hints, MIDI reading, loud
 
 ## Contributing
 
-If you want to contribute to AudioRoll, please fork the project on GitHub, make your changes on a new branch, and then open a PR when you are done with your changes. 
+If you want to contribute to AudioRoll, please fork the project on GitHub, make your changes on a new branch, and then open a PR when you are done with your changes.
 
 ## License
 

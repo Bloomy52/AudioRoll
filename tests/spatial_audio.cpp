@@ -158,7 +158,7 @@ int main(int argc, char** argv) {
     // 4. macOS AVFoundation offline & live engine verification.
     ok &= check(SpatialAudioEngine::isSupported(), "AVFoundation spatial audio is supported on macOS");
 
-    // Create a clean mono sine sound to verify directional HRTF panning.
+    // Use broadband mono audio so the directional level check does not depend on one HRTF frequency.
     auto toneSound = std::make_shared<LoadedSound>();
     toneSound->kind = MediaKind::Audio;
     toneSound->rate = 44100;
@@ -169,8 +169,10 @@ int main(int argc, char** argv) {
     toneDecoded->channels = 1;
     toneDecoded->frames = 22050;
     toneDecoded->pcm.resize(22050);
-    for (std::uint32_t f = 0; f < toneDecoded->frames; ++f) {
-        toneDecoded->pcm[f] = static_cast<std::int16_t>(14000.0 * std::sin(2.0 * 3.14159265 * 520.0 * f / 44100.0));
+    std::uint32_t noiseSeed = 12345;
+    for (auto& sample : toneDecoded->pcm) {
+        noiseSeed = noiseSeed * 1664525u + 1013904223u;
+        sample = static_cast<std::int16_t>(28000.0 * (double(noiseSeed >> 8) / double(1u << 24) - 0.5));
     }
     toneSound->decoded = toneDecoded;
     toneSound->pcm.resize(22050 * 2);
@@ -194,7 +196,10 @@ int main(int argc, char** argv) {
     if (!leftOut.empty()) {
         const auto [rmsL, rmsR] = stereoRms(leftOut);
         ok &= check(leftOut.size() == 22050 * 2, "offline render preserves exact frame count");
-        ok &= check(rmsL > rmsR * 1.5 && rmsL > 0.05, "hard-left HRTF renders stronger left channel");
+        if (!check(rmsL > rmsR * 1.5 && rmsL > 0.05, "hard-left HRTF renders stronger left channel")) {
+            std::cerr << "  left RMS: " << rmsL << ", right RMS: " << rmsR << '\n';
+            ok = false;
+        }
     }
 
     std::vector<std::int16_t> rightOut;
@@ -203,7 +208,10 @@ int main(int argc, char** argv) {
                 "offline render hard-right succeeds");
     if (!rightOut.empty()) {
         const auto [rmsL, rmsR] = stereoRms(rightOut);
-        ok &= check(rmsR > rmsL * 1.5 && rmsR > 0.05, "hard-right HRTF renders stronger right channel");
+        if (!check(rmsR > rmsL * 1.5 && rmsR > 0.05, "hard-right HRTF renders stronger right channel")) {
+            std::cerr << "  left RMS: " << rmsL << ", right RMS: " << rmsR << '\n';
+            ok = false;
+        }
     }
 
     // Spatial MIDI WAV export round-trip with room reverb enabled.

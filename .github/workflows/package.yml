@@ -1,0 +1,104 @@
+name: Package
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: macOS arm64
+    runs-on: macos-15
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install build dependencies
+        run: brew install qt ffmpeg
+      - name: Configure
+        run: >-
+          cmake --preset default -DBUILD_TESTING=ON
+          -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 -DCMAKE_PREFIX_PATH="$(brew --prefix qt)"
+      - name: Name the package
+        shell: bash
+        run: |
+          version=$(sed -n 's/^CMAKE_PROJECT_VERSION:STATIC=//p' build/CMakeCache.txt)
+          if [[ -z "$version" ]]; then
+            echo "Could not read the AudioRoll version from CMake." >&2
+            exit 1
+          fi
+          if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "Release tag must match the CMake version (v$version)." >&2
+            exit 1
+          fi
+          echo "PACKAGE_SOURCE=out/AudioRoll-$version-Darwin-arm64.zip" >> "$GITHUB_ENV"
+          echo "PACKAGE=AudioRoll-$GITHUB_REF_NAME-macos-arm64" >> "$GITHUB_ENV"
+      - name: Build
+        run: cmake --build build --parallel 3
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+      - name: Package
+        run: |
+          cmake --build --preset package
+          mv "$PACKAGE_SOURCE" "$PACKAGE.zip"
+      - name: Smoke test the packaged app
+        run: |
+          extracted=$(mktemp -d)
+          ditto -x -k "$PACKAGE.zip" "$extracted"
+          app=$(find "$extracted" -name AudioRoll.app -type d)
+          QT_QPA_PLATFORM=offscreen "$app/Contents/MacOS/AudioRoll" --smoke
+      - name: Attest
+        if: ${{ !github.event.repository.private }}
+        uses: actions/attest@v4
+        with:
+          subject-path: ${{ env.PACKAGE }}.zip
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.PACKAGE }}
+          path: ${{ env.PACKAGE }}.zip
+          if-no-files-found: error
+          compression-level: 0
+
+  release:
+    name: Release
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Write release notes
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          previous=$(gh release list --exclude-drafts --exclude-pre-releases --limit 1 --json tagName -q '.[0].tagName // empty')
+          if [[ -z "$previous" ]]; then
+            cp .github/first-release-notes.md notes.md
+          else
+            git log --no-merges --format='- %s (%h)' "$previous..$GITHUB_SHA" | awk '
+              { subject = tolower(substr($0, 3)) }
+              subject ~ /^(add|adds|added|feat|feature)([^a-z]|$)/ { features = features $0 "\n"; next }
+              subject ~ /^(fix|fixes|fixed|bugfix)([^a-z]|$)/ { fixes = fixes $0 "\n"; next }
+              { other = other $0 "\n" }
+              END {
+                if (features != "") printf "## Features\n\n%s\n", features
+                if (fixes != "") printf "## Fixes\n\n%s\n", fixes
+                if (other != "") printf "## Other changes\n\n%s\n", other
+              }' > notes.md
+            printf '\n**Full changelog:** %s/%s/compare/%s...%s\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$previous" "$GITHUB_REF_NAME" >> notes.md
+          fi
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/*.zip --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md
