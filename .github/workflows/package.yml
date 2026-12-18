@@ -38,7 +38,7 @@ jobs:
           echo "PACKAGE_SOURCE=out/AudioRoll-$version-Darwin-arm64.zip" >> "$GITHUB_ENV"
           echo "PACKAGE=AudioRoll-$GITHUB_REF_NAME-macos-arm64" >> "$GITHUB_ENV"
       - name: Build
-        run: cmake --build build --parallel
+        run: cmake --build build --parallel 3
       - name: Test
         run: ctest --test-dir build --output-on-failure
       - name: Package
@@ -50,7 +50,7 @@ jobs:
           extracted=$(mktemp -d)
           ditto -x -k "$PACKAGE.zip" "$extracted"
           app=$(find "$extracted" -name AudioRoll.app -type d)
-          "$app/Contents/MacOS/AudioRoll" --smoke
+          QT_QPA_PLATFORM=offscreen "$app/Contents/MacOS/AudioRoll" --smoke
       - name: Attest
         if: ${{ !github.event.repository.private }}
         uses: actions/attest@v4
