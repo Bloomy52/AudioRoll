@@ -33,17 +33,17 @@ int main(int argc, char** argv) {
         ok &= check(VideoExporter::parseContainer("mp4", c) && c == VideoContainer::Mp4, "parses mp4");
         ok &= check(VideoExporter::parseContainer("MKV", c) && c == VideoContainer::Mkv, "parses mkv");
         ok &= check(VideoExporter::parseContainer("mov", c) && c == VideoContainer::Mov, "parses mov");
-        ok &= check(VideoExporter::parseContainer("webm", c) && c == VideoContainer::WebM, "parses webm");
+        ok &= check(!VideoExporter::parseContainer("webm", c), "rejects webm");
         ok &= check(!VideoExporter::parseContainer("avi", c), "rejects unknown container");
 
         ok &= check(VideoExporter::parseVideoCodec("h264", v) && v == VideoCodec::H264, "parses h264");
         ok &= check(VideoExporter::parseVideoCodec("hevc", v) && v == VideoCodec::H265, "parses hevc");
-        ok &= check(VideoExporter::parseVideoCodec("vp9", v) && v == VideoCodec::Vp9, "parses vp9");
+        ok &= check(!VideoExporter::parseVideoCodec("vp9", v), "rejects vp9");
         ok &= check(VideoExporter::parseVideoCodec("av1", v) && v == VideoCodec::Av1, "parses av1");
         ok &= check(VideoExporter::parseVideoCodec("prores", v) && v == VideoCodec::ProRes, "parses prores");
 
         ok &= check(VideoExporter::parseAudioCodec("aac", a) && a == AudioCodec::Aac, "parses aac");
-        ok &= check(VideoExporter::parseAudioCodec("opus", a) && a == AudioCodec::Opus, "parses opus");
+        ok &= check(!VideoExporter::parseAudioCodec("opus", a), "rejects opus");
         ok &= check(VideoExporter::parseAudioCodec("flac", a) && a == AudioCodec::Flac, "parses flac");
         ok &= check(VideoExporter::parseAudioCodec("alac", a) && a == AudioCodec::Alac, "parses alac");
         ok &= check(VideoExporter::parseAudioCodec("pcm", a) && a == AudioCodec::Pcm, "parses pcm");
@@ -65,12 +65,9 @@ int main(int argc, char** argv) {
         s.audioCodec = AudioCodec::Flac;
         ok &= check(VideoExporter::validateSettings(s, err), "4K 120fps H.265+FLAC in MKV is valid");
 
-        s.container = VideoContainer::WebM;
-        ok &= check(!VideoExporter::validateSettings(s, err), "H.265+FLAC in WebM is rejected");
-
-        s.videoCodec = VideoCodec::Vp9;
-        s.audioCodec = AudioCodec::Opus;
-        ok &= check(VideoExporter::validateSettings(s, err), "VP9+Opus in WebM is valid");
+        s.container = VideoContainer::Mov;
+        s.videoCodec = VideoCodec::Av1;
+        ok &= check(!VideoExporter::validateSettings(s, err), "AV1 in MOV is rejected");
 
         s.size = QSize(1921, 1080);
         ok &= check(!VideoExporter::validateSettings(s, err), "odd width is rejected");
@@ -89,17 +86,17 @@ int main(int argc, char** argv) {
                         args.contains("mp4"),
                     "builds MP4 H.264 args with NV12 input and faststart");
 
-        VideoSettings webm;
-        webm.size = QSize(2560, 1440);
-        webm.fps = 30;
-        webm.container = VideoContainer::WebM;
-        webm.videoCodec = VideoCodec::Vp9;
-        webm.audioCodec = AudioCodec::Opus;
+        VideoSettings mkv;
+        mkv.size = QSize(2560, 1440);
+        mkv.fps = 30;
+        mkv.container = VideoContainer::Mkv;
+        mkv.videoCodec = VideoCodec::H265;
+        mkv.audioCodec = AudioCodec::Aac;
         const auto wargs =
-            VideoExporter::buildFfmpegArgs(webm, "libvpx-vp9", "libopus", true, 48000, "/tmp/a.pcm", "/tmp/out.webm");
-        ok &= check(wargs.contains("webm") && wargs.contains("libvpx-vp9") && wargs.contains("libopus") &&
+            VideoExporter::buildFfmpegArgs(mkv, "libx265", "aac", true, 48000, "/tmp/a.pcm", "/tmp/out.mkv");
+        ok &= check(wargs.contains("matroska") && wargs.contains("libx265") && wargs.contains("aac") &&
                         !wargs.contains("+faststart"),
-                    "builds WebM VP9+Opus args without faststart");
+                    "builds MKV H.265+AAC args without faststart");
 
         VideoSettings mov;
         mov.size = QSize(1920, 1080);
@@ -123,8 +120,6 @@ int main(int argc, char** argv) {
         ok &= check(!sw.isEmpty() && !isHw, "software H.264 encoder is found when forced to software");
         const auto aac = VideoExporter::pickAudioEncoder(ffmpeg, AudioCodec::Aac, err);
         ok &= check(!aac.isEmpty(), "AAC audio encoder is found");
-        const auto opus = VideoExporter::pickAudioEncoder(ffmpeg, AudioCodec::Opus, err);
-        ok &= check(!opus.isEmpty(), "Opus audio encoder is found");
     }
 
     std::cout << (ok ? "video-export ok\n" : "video-export FAILED\n");

@@ -17,9 +17,9 @@ class OffscreenScene;
 class Studio;
 struct LoadedSound;
 
-enum class VideoContainer { Mp4, Mkv, Mov, WebM };
-enum class VideoCodec { H264, H265, Vp9, Av1, ProRes };
-enum class AudioCodec { Aac, Opus, Flac, Alac, Pcm, Mp3 };
+enum class VideoContainer { Mp4, Mkv, Mov };
+enum class VideoCodec { H264, H265, Av1, ProRes };
+enum class AudioCodec { Aac, Flac, Alac, Pcm, Mp3 };
 enum class HardwareAccel { Auto, Hardware, Software };
 
 struct VideoSettings {

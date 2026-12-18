@@ -20,7 +20,7 @@ std::string lowerExtension(const fs::path& path) {
 
 const std::set<std::string>& videoExtensions() {
     static const std::set<std::string> exts{
-        ".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi", ".ts", ".mts", ".m2ts",
+        ".mp4", ".m4v", ".mov", ".mkv", ".avi", ".ts", ".mts", ".m2ts",
         ".mpg", ".mpeg", ".wmv", ".flv", ".ogv", ".3gp", ".3g2",
     };
     return exts;

@@ -55,9 +55,9 @@ C.ApplicationWindow {
         id: fileDialog
         title: "Open audio, video, or MIDI"
         nameFilters: [
-            "Audio, Video & MIDI (*.wav *.mp3 *.flac *.ogg *.opus *.m4a *.aac *.aiff *.aif *.wma *.wv *.mka *.mp4 *.m4v *.mov *.mkv *.webm *.avi *.ts *.mts *.m2ts *.mpg *.mpeg *.wmv *.flv *.ogv *.3gp *.mid *.midi)",
+            "Audio, Video & MIDI (*.wav *.mp3 *.flac *.ogg *.opus *.m4a *.aac *.aiff *.aif *.wma *.wv *.mka *.mp4 *.m4v *.mov *.mkv *.avi *.ts *.mts *.m2ts *.mpg *.mpeg *.wmv *.flv *.ogv *.3gp *.mid *.midi)",
             "Audio files (*.wav *.mp3 *.flac *.ogg *.opus *.m4a *.aac *.aiff *.aif *.wma *.wv *.mka *.caf *.ac3 *.dts)",
-            "Video files (*.mp4 *.m4v *.mov *.mkv *.webm *.avi *.ts *.mts *.m2ts *.mpg *.mpeg *.wmv *.flv *.ogv *.3gp *.3g2)",
+            "Video files (*.mp4 *.m4v *.mov *.mkv *.avi *.ts *.mts *.m2ts *.mpg *.mpeg *.wmv *.flv *.ogv *.3gp *.3g2)",
             "MIDI files (*.mid *.midi)",
             "All files (*)"
         ]

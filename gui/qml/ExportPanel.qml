@@ -24,19 +24,16 @@ Flickable {
     readonly property var containers: [
         { id: "mp4", label: "MP4 (.mp4)", filter: "MP4 video (*.mp4)" },
         { id: "mkv", label: "MKV (.mkv)", filter: "MKV video (*.mkv)" },
-        { id: "mov", label: "MOV (.mov)", filter: "MOV video (*.mov)" },
-        { id: "webm", label: "WebM (.webm)", filter: "WebM video (*.webm)" }
+        { id: "mov", label: "MOV (.mov)", filter: "MOV video (*.mov)" }
     ]
     readonly property var allVideoCodecs: [
         { id: "h264", label: "H.264" },
         { id: "h265", label: "H.265 / HEVC" },
-        { id: "vp9", label: "VP9" },
         { id: "av1", label: "AV1" },
         { id: "prores", label: "ProRes" }
     ]
     readonly property var allAudioCodecs: [
         { id: "aac", label: "AAC" },
-        { id: "opus", label: "Opus" },
         { id: "flac", label: "FLAC" },
         { id: "alac", label: "ALAC" },
         { id: "pcm", label: "PCM (s16le)" },
