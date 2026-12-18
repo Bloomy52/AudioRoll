@@ -30,7 +30,7 @@ Requires macOS 12 or newer, `ffmpeg` and `ffprobe` are also required for video e
 brew install ffmpeg
 ```
 
-### Downloads
+### Downloads via GitHub Releases (recommended)
 
 Download the macOS arm64 ZIP from [GitHub Releases](https://github.com/Bloomy52/AudioRoll/releases/latest), unzip it, and open AudioRoll.app.
 
@@ -117,13 +117,7 @@ The tests cover the spectrogram and AER analysis, roll hints, MIDI reading, loud
 
 ## Contributing
 
-If you want to contribute to AudioRoll, please fork the project on GitHub, make your changes on a new branch, and then open a PR when you are done with your changes. 
-
-### Packaging and releases
-
-Run **Package** manually in GitHub Actions to download a macOS arm64 ZIP from the run's artifacts. The workflow builds and tests AudioRoll, bundles Qt, and smoke-tests the app after extracting the ZIP.
-
-To publish a release, update the version in `CMakeLists.txt`, then push a matching tag such as `v1.0.0` from the release commit. The workflow publishes the ZIP and release notes only after packaging succeeds. The first release uses `.github/first-release-notes.md`. Later releases group commit subjects under Features, Fixes, and Other changes.
+If you want to contribute to AudioRoll, please fork the project on GitHub, make your changes on a new branch, and then open a PR when you are done with your changes.
 
 ## License
 
