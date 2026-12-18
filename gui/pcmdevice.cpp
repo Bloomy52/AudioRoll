@@ -23,6 +23,11 @@ void PcmDevice::seek(std::uint64_t frame) {
     wraps_.clear();
 }
 
+std::uint64_t PcmDevice::served() const {
+    std::lock_guard lock(wrapMutex_);
+    return served_;
+}
+
 double PcmDevice::audibleFrame(std::uint64_t buffered) const {
     std::lock_guard lock(wrapMutex_);
     const auto heard = std::max(0.0, double(served_) - double(buffered));

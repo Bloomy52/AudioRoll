@@ -308,6 +308,8 @@ private:
     void startAudio();
     void teardownAudio();
     bool startSink();
+    // Starts the output on a paused seek and suspends it at once, so it is filled and play only has to resume.
+    void primeSink();
     void playbackFailed();
     void tick();
     double playbackGain() const;
@@ -375,6 +377,8 @@ private:
     struct AudioTrace;
     std::unique_ptr<AudioTrace> audioTrace_;
     QTimer ticker_;
+    // Fires once scrubbing settles, to prime the paused sink without restarting it for every mouse move.
+    QTimer primeTimer_;
     QElapsedTimer clock_;
     mutable double clockPosition_ = 0, clockAt_ = 0, clockStart_ = -1;
     mutable bool clockValid_ = false, advancing_ = false;
