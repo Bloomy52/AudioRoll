@@ -1,0 +1,170 @@
+#include "basic_pitch.hpp"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <iostream>
+#include <vector>
+
+namespace {
+
+using audioroll::Spectrogram;
+using audioroll::StreamAnalysis;
+using audioroll::analyzeSpectrogram;
+using audioroll::pitchedDrawn;
+using audioroll::spectrumFirstKey;
+namespace bp = audioroll::basic_pitch;
+
+bool check(bool condition, const char* what) {
+    if (!condition) std::cerr << "failed: " << what << '\n';
+    return condition;
+}
+
+std::vector<std::int16_t> renderTone(int midiKey, unsigned rate, double seconds,
+                                     double vibratoHz = 0.0, double vibratoSemitones = 0.0,
+                                     double leftGain = 1.0, double rightGain = 1.0) {
+    const std::size_t frames = std::size_t(seconds * rate);
+    std::vector<std::int16_t> pcm(frames * 2, 0);
+    const double baseHz = 440.0 * std::pow(2.0, (midiKey - 69) / 12.0);
+    double phase = 0.0;
+    for (std::size_t i = 0; i < frames; ++i) {
+        const double t = double(i) / double(rate);
+        const double shift = vibratoHz > 0 ? vibratoSemitones * std::sin(2.0 * 3.14159265358979323846 * vibratoHz * t) : 0.0;
+        const double hz = baseHz * std::pow(2.0, shift / 12.0);
+        phase += 2.0 * 3.14159265358979323846 * hz / double(rate);
+        const double env = std::min({1.0, t / 0.02, (seconds - t) / 0.04});
+        double sample = 0.0;
+        for (int h = 1; h <= 6 && hz * h < rate * 0.45; ++h) {
+            // Mild formant bump around the 3rd harmonic to resemble a sung vowel.
+            const double weight = (h == 3 ? 0.9 : 1.0 / double(h));
+            sample += std::sin(phase * double(h)) * weight;
+        }
+        const double v = sample * env * 6000.0;
+        pcm[2 * i] = std::int16_t(std::clamp(v * leftGain, -32000.0, 32000.0));
+        pcm[2 * i + 1] = std::int16_t(std::clamp(v * rightGain, -32000.0, 32000.0));
+    }
+    return pcm;
+}
+
+double drawnFraction(const Spectrogram& grid, int midiKey, double from, double to) {
+    const auto r0 = std::size_t(from / grid.hop);
+    const auto r1 = std::min(grid.rows, std::size_t(to / grid.hop));
+    std::size_t lit = 0, total = 0;
+    for (auto r = r0; r < r1; ++r, ++total)
+        lit += pitchedDrawn(grid, r, midiKey - spectrumFirstKey);
+    return total ? double(lit) / double(total) : 0.0;
+}
+
+} // namespace
+
+int main() {
+    bool ok = true;
+
+    // 1. Frame-to-time mapping (unwrapped 142 frames per window, zero cumulative drift).
+    ok &= check(bp::detail::frameToSeconds(0) == 0.0, "frame 0 maps to 0 s");
+    ok &= check(bp::detail::frameToSeconds(142) > bp::detail::frameToSeconds(141),
+                "frameToSeconds advances monotonically across unwrapped window boundaries");
+    {
+        constexpr std::size_t windows = 100;
+        const double expected = double(windows) * double(bp::hopSamples) / double(bp::sampleRate);
+        ok &= check(std::abs(bp::detail::frameToSeconds(windows * 142) - expected) < 1e-6,
+                    "frameToSeconds stays drift-free after 100 windows");
+    }
+
+    // 2. Resampler length and loop wrap.
+    {
+        const auto pcm48 = renderTone(69, 48000, 1.0);
+        const auto mono = bp::detail::resampleMono(pcm48, 48000, std::nullopt, 0);
+        ok &= check(mono.size() == bp::sampleRate, "48kHz 1s resamples to 22050 samples");
+        const auto wrapped = bp::detail::resampleMono(pcm48, 48000, audioroll::SampleLoop{0, 48000}, 1000);
+        ok &= check(wrapped.size() == bp::sampleRate + 1000, "looping resample appends requested tail");
+    }
+
+    // 3. Pure C++ note decoder: onset peak, melodia soft onset, minNoteLength, flat zeros.
+    {
+        constexpr std::size_t nFrames = 60;
+        std::vector<float> frames(nFrames * bp::freqBins, 0.0f);
+        std::vector<float> onsets(nFrames * bp::freqBins, 0.0f);
+
+        // Flat zero input must produce no notes and not divide by zero.
+        ok &= check(bp::detail::decodeNotes(frames.data(), onsets.data(), nFrames).empty(),
+                    "zero activation produces no notes");
+
+        // Onset-driven note on MIDI 60 (bin 39), frames 5..35.
+        const std::size_t binC4 = std::size_t(60 - bp::midiOffset);
+        onsets[5 * bp::freqBins + binC4] = 0.8f;
+        for (std::size_t t = 5; t < 35; ++t) frames[t * bp::freqBins + binC4] = 0.7f;
+
+        // Soft-onset sustained note on MIDI 67 (bin 46), frames 10..40 (found by melodia trick).
+        const std::size_t binG4 = std::size_t(67 - bp::midiOffset);
+        for (std::size_t t = 10; t < 40; ++t) frames[t * bp::freqBins + binG4] = 0.65f;
+
+        // Too-short blip on MIDI 72 (bin 51), frames 20..24.
+        const std::size_t binC5 = std::size_t(72 - bp::midiOffset);
+        onsets[20 * bp::freqBins + binC5] = 0.9f;
+        for (std::size_t t = 20; t < 24; ++t) frames[t * bp::freqBins + binC5] = 0.8f;
+
+        bp::DecodeOptions opts;
+        opts.inferOnsets = false;
+        const auto notes = bp::detail::decodeNotes(frames.data(), onsets.data(), nFrames, opts);
+        bool sawC4 = false, sawG4 = false, sawC5 = false;
+        for (const auto& ev : notes) {
+            if (ev.midiPitch == 60) sawC4 = true;
+            if (ev.midiPitch == 67) sawG4 = true;
+            if (ev.midiPitch == 72) sawC5 = true;
+        }
+        ok &= check(sawC4, "decoder keeps onset-triggered C4");
+        ok &= check(sawG4, "decoder keeps sustained G4 via melodia trick");
+        ok &= check(!sawC5, "decoder rejects too-short blip");
+    }
+
+    // 4. End-to-end CoreML inference (macOS with bundled nmp.mlmodelc).
+#ifdef __APPLE__
+    ok &= check(bp::available(), "CoreML Basic Pitch model loads on macOS");
+    if (bp::available()) {
+        // Silence yields no drawn notes.
+        const auto silent = analyzeSpectrogram(std::vector<std::int16_t>(44100 * 2, 0), 44100, nullptr,
+                                               StreamAnalysis::BasicPitch);
+        ok &= check(!silent.empty(), "silence produces a valid empty grid");
+        bool anySilent = false;
+        for (std::size_t r = 0; r < silent.rows && !anySilent; ++r)
+            for (int k = 0; k < audioroll::spectrumKeys; ++k)
+                anySilent |= pitchedDrawn(silent, r, k);
+        ok &= check(!anySilent, "silence draws no notes");
+
+        // Cancellation returns empty grid.
+        std::atomic<bool> cancel{true};
+        const auto cancelled = analyzeSpectrogram(std::vector<std::int16_t>(44100 * 2, 0), 44100, &cancel,
+                                                  StreamAnalysis::BasicPitch);
+        ok &= check(cancelled.empty(), "cancellation returns empty grid");
+
+        // Vibrato vocal-like tone on A4 (MIDI 69), 2.5 s at 44.1 kHz, slightly panned right.
+        const auto vocal = renderTone(69, 44100, 2.5, 5.5, 0.35, 0.5, 1.0);
+        const auto t0 = std::chrono::steady_clock::now();
+        const auto grid = analyzeSpectrogram(vocal, 44100, nullptr, StreamAnalysis::BasicPitch);
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::steady_clock::now() - t0).count();
+        std::cout << "Basic Pitch CoreML analyzed 2.5s @ 44.1kHz in " << ms << " ms\n";
+
+        ok &= check(!grid.empty(), "Basic Pitch returns non-empty grid for vibrato tone");
+        const double a4 = drawnFraction(grid, 69, 0.25, 2.25);
+        std::cout << "A4 drawn fraction: " << a4 << "\n";
+        ok &= check(a4 > 0.7, "Basic Pitch detects vibrato vocal-like A4");
+
+        // Check stereo balance leans right (> 128).
+        double balanceSum = 0.0;
+        std::size_t balanceCount = 0;
+        for (std::size_t r = std::size_t(0.5 / grid.hop); r < std::min(grid.rows, std::size_t(2.0 / grid.hop)); ++r) {
+            if (grid.levelAt(r, 69) > 0) {
+                balanceSum += grid.balanceAt(r, 69);
+                ++balanceCount;
+            }
+        }
+        ok &= check(balanceCount > 0 && (balanceSum / double(balanceCount)) > 140.0,
+                    "stereo balance tracks right-panned A4");
+    }
+#endif
+
+    return ok ? 0 : 1;
+}

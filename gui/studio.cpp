@@ -91,7 +91,7 @@ Studio::Studio(QObject* parent) : QObject(parent), filter_() {
     {
         const QSettings settings;
         const int before = settings.value("StreamStage/detailedAnalysis", true).toBool() ? 1 : 0;
-        analysisMode_ = StreamAnalysis(std::clamp(settings.value("StreamStage/analysis", before).toInt(), 0, 2));
+        analysisMode_ = StreamAnalysis(std::clamp(settings.value("StreamStage/analysis", before).toInt(), 0, 3));
     }
     newTracker_ = QSettings().value("StreamStage/newTracker", false).toBool();
     autoVolume_ = QSettings().value("Playback/autoVolume", true).toBool();
@@ -402,7 +402,7 @@ void Studio::dropSpectrogram() {
 }
 
 void Studio::setAnalysisMode(int mode) {
-    if (mode < 0 || mode > 2 || mode == analysisMode()) return;
+    if (mode < 0 || mode > 3 || mode == analysisMode()) return;
     analysisMode_ = StreamAnalysis(mode);
     QSettings().setValue("StreamStage/analysis", mode);
     emit analysisModeChanged();
@@ -479,7 +479,7 @@ void Studio::analysisFinished(StreamAnalysis mode, std::shared_ptr<const Spectro
 }
 
 void Studio::analyzePartner() {
-    if (analysisMode_ == StreamAnalysis::Fast) return;
+    if (analysisMode_ != StreamAnalysis::Detailed && analysisMode_ != StreamAnalysis::Aer) return;
     const auto other = analysisMode_ == StreamAnalysis::Detailed ? StreamAnalysis::Aer : StreamAnalysis::Detailed;
     const auto& made = analysis(other);
     if (!made.grid && !made.cancel) startAnalysis(other);

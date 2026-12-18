@@ -36,21 +36,21 @@ ColumnLayout {
                 id: analysisMode
                 implicitWidth: 156
                 model: root.studio.hasMidi
-                    ? [qsTr("Fast analysis"), qsTr("Detailed notes"), qsTr("Acoustic events"), qsTr("From MIDI")]
-                    : [qsTr("Fast analysis"), qsTr("Detailed notes"), qsTr("Acoustic events")]
+                    ? [qsTr("Fast analysis"), qsTr("Detailed notes"), qsTr("Acoustic events"), qsTr("Basic Pitch"), qsTr("From MIDI")]
+                    : [qsTr("Fast analysis"), qsTr("Detailed notes"), qsTr("Acoustic events"), qsTr("Basic Pitch")]
                 currentIndex: root.studio.rollSource
                 Accessible.name: qsTr("Audio note analysis")
                 ToolTip.visible: hovered
                 ToolTip.text: root.studio.hasMidi
                     ? qsTr("From MIDI draws the notes in the paired MIDI file. Pick an analysis to listen for them instead; the choice is remembered.")
-                    : qsTr("Detailed notes reduces overtones and noise. Acoustic events rebuilds each note and drum hit over time. Playback stays available while either listens.")
+                    : qsTr("Detailed notes reduces overtones and noise. Acoustic events rebuilds each note and drum hit over time. Basic Pitch uses CoreML to detect polyphonic notes and voices. Playback stays available while analysing.")
                 onActivated: index => {
                     root.studio.rollSource = index
                     currentIndex = Qt.binding(() => root.studio.rollSource)
                 }
             }
             ToggleButton {
-                visible: !root.studio.usingMidi
+                visible: !root.studio.usingMidi && root.studio.analysisMode !== 3
                 text: qsTr("Percussion")
                 on: settings.showPercussion
                 onClicked: settings.showPercussion = !settings.showPercussion

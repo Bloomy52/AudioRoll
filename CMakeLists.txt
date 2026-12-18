@@ -10,6 +10,10 @@ qt_standard_project_setup(REQUIRES 6.8)
 
 include(cmake/AudioRollOut.cmake)
 
+if(APPLE)
+    enable_language(OBJCXX)
+endif()
+
 add_library(audioroll-core STATIC
     src/midi.cpp
     src/midi_synth.cpp
@@ -18,6 +22,7 @@ add_library(audioroll-core STATIC
     src/rollhints.cpp
     src/loudness.cpp
     src/spectrogram.cpp
+    src/basic_pitch.cpp
     src/aer.cpp
     src/aer_events.cpp
     src/aer_listen.cpp
@@ -29,7 +34,29 @@ target_compile_features(audioroll-core PUBLIC cxx_std_20)
 target_link_libraries(audioroll-core PUBLIC Qt6::Core)
 
 if(APPLE)
-    enable_language(OBJCXX)
+    target_sources(audioroll-core PRIVATE src/basic_pitch_coreml.mm)
+    set_source_files_properties(src/basic_pitch_coreml.mm PROPERTIES COMPILE_OPTIONS -fobjc-arc)
+    target_link_libraries(audioroll-core PUBLIC "-framework CoreML" "-framework Foundation")
+
+    set(BASIC_PITCH_MODEL_SRC "${CMAKE_CURRENT_SOURCE_DIR}/src/models/basic_pitch/nmp.mlpackage")
+    set(BASIC_PITCH_MODEL_COMPILED "${CMAKE_CURRENT_BINARY_DIR}/nmp.mlmodelc")
+    add_custom_command(
+        OUTPUT "${BASIC_PITCH_MODEL_COMPILED}/coremldata.bin"
+        COMMAND ${CMAKE_COMMAND} -E rm -rf "${BASIC_PITCH_MODEL_COMPILED}"
+        COMMAND xcrun coremlcompiler compile "${BASIC_PITCH_MODEL_SRC}" "${CMAKE_CURRENT_BINARY_DIR}"
+        DEPENDS
+            "${BASIC_PITCH_MODEL_SRC}/Manifest.json"
+            "${BASIC_PITCH_MODEL_SRC}/Data/com.apple.CoreML/model.mlmodel"
+            "${BASIC_PITCH_MODEL_SRC}/Data/com.apple.CoreML/weights/weight.bin"
+        COMMENT "Compiling Basic Pitch CoreML model"
+        VERBATIM
+    )
+    add_custom_target(basic-pitch-model DEPENDS "${BASIC_PITCH_MODEL_COMPILED}/coremldata.bin")
+    add_dependencies(audioroll-core basic-pitch-model)
+    target_compile_definitions(audioroll-core PRIVATE
+        AUDIOROLL_BASIC_PITCH_MODEL_DIR="${BASIC_PITCH_MODEL_COMPILED}")
+else()
+    target_sources(audioroll-core PRIVATE src/basic_pitch_stub.cpp)
 endif()
 
 qt_add_library(audioroll-gui-backend STATIC
@@ -131,6 +158,12 @@ if(APPLE)
     target_sources(AudioRoll PRIVATE gui/mediakeys.mm gui/mediakeys.hpp)
     set_source_files_properties(gui/mediakeys.mm PROPERTIES COMPILE_OPTIONS -fobjc-arc)
     target_link_libraries(AudioRoll PRIVATE "-framework MediaPlayer")
+    add_custom_command(TARGET AudioRoll POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_BUNDLE_DIR:AudioRoll>/Contents/Resources"
+        COMMAND ${CMAKE_COMMAND} -E rm -rf "$<TARGET_BUNDLE_DIR:AudioRoll>/Contents/Resources/nmp.mlmodelc"
+        COMMAND ${CMAKE_COMMAND} -E copy_directory "${BASIC_PITCH_MODEL_COMPILED}" "$<TARGET_BUNDLE_DIR:AudioRoll>/Contents/Resources/nmp.mlmodelc"
+        COMMENT "Bundling Basic Pitch CoreML model into AudioRoll.app"
+        VERBATIM)
 endif()
 
 audioroll_copy_to_out(AudioRoll)
@@ -145,6 +178,10 @@ if(BUILD_TESTING)
     add_executable(aer-test tests/aer.cpp)
     target_link_libraries(aer-test PRIVATE audioroll-core)
     add_test(NAME aer COMMAND aer-test)
+
+    add_executable(basic-pitch-test tests/basic_pitch.cpp)
+    target_link_libraries(basic-pitch-test PRIVATE audioroll-core)
+    add_test(NAME basic-pitch COMMAND basic-pitch-test)
 
     add_executable(rollhints-test tests/rollhints.cpp)
     target_link_libraries(rollhints-test PRIVATE audioroll-core)
