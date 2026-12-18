@@ -24,7 +24,7 @@ I love watching a piano roll just as much as everybody else does. The way the no
 
 AudioRoll is macOS-only for now. Windows support is coming soon.
 
-Requires macOS 26 or newer, `ffmpeg` and `ffprobe` are also required for video export and audio decoding. `ffmpeg` and `ffprobe` are not bundled with AudioRoll. You can install them with [Homebrew](https://www.brew.sh) with the following command:
+Requires macOS 12 or newer, `ffmpeg` and `ffprobe` are also required for video export and audio decoding. `ffmpeg` and `ffprobe` are not bundled with AudioRoll. You can install them with [Homebrew](https://www.brew.sh) with the following command:
 
 ```bash
 brew install ffmpeg
