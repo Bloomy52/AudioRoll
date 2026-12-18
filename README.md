@@ -121,6 +121,12 @@ The tests cover the spectrogram and AER analysis, roll hints, MIDI reading, loud
 
 If you want to contribute to AudioRoll, please fork the project on GitHub, make your changes on a new branch, and then open a PR when you are done with your changes. 
 
+### Packaging and releases
+
+Run **Package** manually in GitHub Actions to download a macOS arm64 ZIP from the run's artifacts. The workflow builds and tests AudioRoll, bundles Qt, and smoke-tests the app after extracting the ZIP.
+
+To publish a release, update the version in `CMakeLists.txt`, then push a matching tag such as `v0.1.0` from the release commit. The workflow publishes the ZIP and release notes only after packaging succeeds. The first release uses `.github/first-release-notes.md`. Later releases group commit subjects under Features, Fixes, and Other changes.
+
 ## License
 
 AudioRoll is licensed under the [GNU General Public License v3.0](LICENSE).
