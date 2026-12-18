@@ -37,7 +37,7 @@ Download the macOS arm64 ZIP from [GitHub Releases](https://github.com/Bloomy52/
 > [!WARNING]
 > macOS builds are not notarized by Apple, so macOS will block the app the first time. To open AudioRoll, try to open it, then go to System Settings > Privacy & Security, scroll down and click "Open Anyway".
 
-**GitHub Attestations**: This app has been attested by GitHub. You can verify the attestation by using the following command:
+**GitHub Attestations**: ZIPs built by the tag-triggered release workflow include a GitHub attestation. You can verify the attestation by using the following command:
 ```bash
 gh attestation verify <artifact-path> --owner Bloomy52
 ```
