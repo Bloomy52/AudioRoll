@@ -38,7 +38,7 @@ jobs:
           echo "PACKAGE_SOURCE=out/AudioRoll-$version-Darwin-arm64.zip" >> "$GITHUB_ENV"
           echo "PACKAGE=AudioRoll-$GITHUB_REF_NAME-macos-arm64" >> "$GITHUB_ENV"
       - name: Build
-        run: cmake --build build --parallel
+        run: cmake --build build --parallel 3
       - name: Test
         run: ctest --test-dir build --output-on-failure
       - name: Package
