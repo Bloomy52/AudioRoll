@@ -148,8 +148,6 @@ QStringList hardwareCandidates(VideoCodec codec) {
 #else
         return {"hevc_nvenc", "hevc_qsv", "hevc_amf", "hevc_mf", "hevc_vaapi", "hevc_videotoolbox"};
 #endif
-    case VideoCodec::Vp9:
-        return {"vp9_qsv", "vp9_vaapi"};
     case VideoCodec::Av1:
 #ifdef Q_OS_MACOS
         return {"av1_videotoolbox", "av1_nvenc", "av1_qsv", "av1_amf", "av1_vaapi"};
@@ -168,8 +166,6 @@ QStringList softwareCandidates(VideoCodec codec) {
         return {"libx264", "libopenh264"};
     case VideoCodec::H265:
         return {"libx265"};
-    case VideoCodec::Vp9:
-        return {"libvpx-vp9"};
     case VideoCodec::Av1:
         return {"libsvtav1", "libaom-av1", "librav1e"};
     case VideoCodec::ProRes:
@@ -182,8 +178,6 @@ QStringList audioCandidates(AudioCodec codec) {
     switch (codec) {
     case AudioCodec::Aac:
         return {"aac", "aac_at", "libfdk_aac"};
-    case AudioCodec::Opus:
-        return {"libopus", "opus"};
     case AudioCodec::Flac:
         return {"flac"};
     case AudioCodec::Alac:
@@ -322,7 +316,6 @@ QString VideoExporter::containerId(VideoContainer c) {
     case VideoContainer::Mp4: return QStringLiteral("mp4");
     case VideoContainer::Mkv: return QStringLiteral("mkv");
     case VideoContainer::Mov: return QStringLiteral("mov");
-    case VideoContainer::WebM: return QStringLiteral("webm");
     }
     return QStringLiteral("mp4");
 }
@@ -334,7 +327,6 @@ QString VideoExporter::containerMuxer(VideoContainer c) {
     case VideoContainer::Mp4: return QStringLiteral("mp4");
     case VideoContainer::Mkv: return QStringLiteral("matroska");
     case VideoContainer::Mov: return QStringLiteral("mov");
-    case VideoContainer::WebM: return QStringLiteral("webm");
     }
     return QStringLiteral("mp4");
 }
@@ -343,7 +335,6 @@ QString VideoExporter::videoCodecId(VideoCodec c) {
     switch (c) {
     case VideoCodec::H264: return QStringLiteral("h264");
     case VideoCodec::H265: return QStringLiteral("h265");
-    case VideoCodec::Vp9: return QStringLiteral("vp9");
     case VideoCodec::Av1: return QStringLiteral("av1");
     case VideoCodec::ProRes: return QStringLiteral("prores");
     }
@@ -353,7 +344,6 @@ QString VideoExporter::videoCodecId(VideoCodec c) {
 QString VideoExporter::audioCodecId(AudioCodec c) {
     switch (c) {
     case AudioCodec::Aac: return QStringLiteral("aac");
-    case AudioCodec::Opus: return QStringLiteral("opus");
     case AudioCodec::Flac: return QStringLiteral("flac");
     case AudioCodec::Alac: return QStringLiteral("alac");
     case AudioCodec::Pcm: return QStringLiteral("pcm");
@@ -376,7 +366,6 @@ bool VideoExporter::parseContainer(const QString& id, VideoContainer& out) {
     if (lower == QLatin1String("mp4")) { out = VideoContainer::Mp4; return true; }
     if (lower == QLatin1String("mkv") || lower == QLatin1String("matroska")) { out = VideoContainer::Mkv; return true; }
     if (lower == QLatin1String("mov")) { out = VideoContainer::Mov; return true; }
-    if (lower == QLatin1String("webm")) { out = VideoContainer::WebM; return true; }
     return false;
 }
 
@@ -390,7 +379,6 @@ bool VideoExporter::parseVideoCodec(const QString& id, VideoCodec& out) {
         out = VideoCodec::H265;
         return true;
     }
-    if (lower == QLatin1String("vp9")) { out = VideoCodec::Vp9; return true; }
     if (lower == QLatin1String("av1")) { out = VideoCodec::Av1; return true; }
     if (lower == QLatin1String("prores")) { out = VideoCodec::ProRes; return true; }
     return false;
@@ -399,7 +387,6 @@ bool VideoExporter::parseVideoCodec(const QString& id, VideoCodec& out) {
 bool VideoExporter::parseAudioCodec(const QString& id, AudioCodec& out) {
     const auto lower = id.trimmed().toLower();
     if (lower == QLatin1String("aac")) { out = AudioCodec::Aac; return true; }
-    if (lower == QLatin1String("opus")) { out = AudioCodec::Opus; return true; }
     if (lower == QLatin1String("flac")) { out = AudioCodec::Flac; return true; }
     if (lower == QLatin1String("alac")) { out = AudioCodec::Alac; return true; }
     if (lower == QLatin1String("pcm") || lower == QLatin1String("pcm_s16le") || lower == QLatin1String("wav")) {
@@ -426,8 +413,6 @@ bool VideoExporter::isVideoCodecSupportedInContainer(VideoCodec video, VideoCont
         return true;
     case VideoContainer::Mov:
         return video == VideoCodec::H264 || video == VideoCodec::H265 || video == VideoCodec::ProRes;
-    case VideoContainer::WebM:
-        return video == VideoCodec::Vp9 || video == VideoCodec::Av1;
     }
     return false;
 }
@@ -435,16 +420,14 @@ bool VideoExporter::isVideoCodecSupportedInContainer(VideoCodec video, VideoCont
 bool VideoExporter::isAudioCodecSupportedInContainer(AudioCodec audio, VideoContainer container) {
     switch (container) {
     case VideoContainer::Mp4:
-        return audio == AudioCodec::Aac || audio == AudioCodec::Opus || audio == AudioCodec::Flac ||
+        return audio == AudioCodec::Aac || audio == AudioCodec::Flac ||
                audio == AudioCodec::Alac || audio == AudioCodec::Mp3;
     case VideoContainer::Mkv:
-        return audio == AudioCodec::Aac || audio == AudioCodec::Opus || audio == AudioCodec::Flac ||
+        return audio == AudioCodec::Aac || audio == AudioCodec::Flac ||
                audio == AudioCodec::Pcm || audio == AudioCodec::Mp3;
     case VideoContainer::Mov:
         return audio == AudioCodec::Aac || audio == AudioCodec::Alac || audio == AudioCodec::Pcm ||
                audio == AudioCodec::Flac || audio == AudioCodec::Mp3;
-    case VideoContainer::WebM:
-        return audio == AudioCodec::Opus;
     }
     return false;
 }
@@ -572,8 +555,6 @@ QStringList VideoExporter::buildFfmpegArgs(const VideoSettings& settings, const 
             (settings.container == VideoContainer::Mp4 || settings.container == VideoContainer::Mov)) {
             arguments << "-tag:v" << "hvc1";
         }
-    } else if (videoEncoder == QLatin1String("libvpx-vp9")) {
-        arguments << "-pix_fmt" << "yuv420p" << "-crf" << "24" << "-b:v" << "0" << "-row-mt" << "1";
     } else if (videoEncoder == QLatin1String("libsvtav1")) {
         arguments << "-pix_fmt" << "yuv420p" << "-preset" << "8" << "-crf" << "24";
     } else if (videoEncoder == QLatin1String("libaom-av1")) {
@@ -585,8 +566,7 @@ QStringList VideoExporter::buildFfmpegArgs(const VideoSettings& settings, const 
     }
 
     arguments << "-c:a" << audioEncoder;
-    if (settings.audioCodec == AudioCodec::Aac || settings.audioCodec == AudioCodec::Opus ||
-        settings.audioCodec == AudioCodec::Mp3) {
+    if (settings.audioCodec == AudioCodec::Aac || settings.audioCodec == AudioCodec::Mp3) {
         arguments << "-b:a" << "192k";
     }
 
