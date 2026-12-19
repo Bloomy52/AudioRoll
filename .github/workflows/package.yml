@@ -50,7 +50,7 @@ jobs:
           extracted=$(mktemp -d)
           ditto -x -k "$PACKAGE.zip" "$extracted"
           app=$(find "$extracted" -name AudioRoll.app -type d)
-          QT_QPA_PLATFORM=offscreen "$app/Contents/MacOS/AudioRoll" --smoke
+          "$app/Contents/MacOS/AudioRoll" --smoke
       - name: Attest
         if: ${{ !github.event.repository.private }}
         uses: actions/attest@v4
