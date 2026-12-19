@@ -23,6 +23,7 @@ add_library(audioroll-core STATIC
     src/loudness.cpp
     src/spectrogram.cpp
     src/basic_pitch.cpp
+    src/stem_separator.cpp
     src/aer.cpp
     src/aer_events.cpp
     src/aer_listen.cpp
@@ -57,6 +58,52 @@ if(APPLE)
         AUDIOROLL_BASIC_PITCH_MODEL_DIR="${BASIC_PITCH_MODEL_COMPILED}")
 else()
     target_sources(audioroll-core PRIVATE src/basic_pitch_stub.cpp)
+endif()
+
+# Optional vocal stem separation (HTDemucs on CoreML). Off by default: the model is large, so it is something you build
+# yourself (tools/stems/README.md) and never part of the released builds.
+option(AUDIOROLL_STEM_SEPARATION "Separate vocals with HTDemucs before transcribing (Apple Silicon only)" OFF)
+set(AUDIOROLL_STEM_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/src/models/htdemucs/htdemucs_core.mlpackage" CACHE PATH
+    "The converted HTDemucs network core, made by tools/stems/convert_htdemucs.py")
+if(AUDIOROLL_STEM_SEPARATION)
+    if(NOT APPLE)
+        message(FATAL_ERROR "AUDIOROLL_STEM_SEPARATION needs macOS: the separator runs on CoreML.")
+    endif()
+    if(CMAKE_OSX_ARCHITECTURES)
+        set(_stem_archs "${CMAKE_OSX_ARCHITECTURES}")
+    else()
+        set(_stem_archs "${CMAKE_SYSTEM_PROCESSOR}")
+    endif()
+    if(NOT _stem_archs STREQUAL "arm64")
+        message(FATAL_ERROR "AUDIOROLL_STEM_SEPARATION needs an Apple Silicon (arm64) build, got '${_stem_archs}'. "
+                            "Turn it off to build for Intel.")
+    endif()
+    if(NOT EXISTS "${AUDIOROLL_STEM_MODEL}/Manifest.json")
+        message(FATAL_ERROR "AUDIOROLL_STEM_SEPARATION is on but there is no model at\n  ${AUDIOROLL_STEM_MODEL}\n"
+                            "Build it first with tools/stems/convert_htdemucs.py (see tools/stems/README.md), or point "
+                            "AUDIOROLL_STEM_MODEL at an existing .mlpackage.")
+    endif()
+
+    target_sources(audioroll-core PRIVATE src/stem_separator_coreml.mm)
+    set_source_files_properties(src/stem_separator_coreml.mm PROPERTIES COMPILE_OPTIONS -fobjc-arc)
+
+    set(STEM_MODEL_COMPILED "${CMAKE_CURRENT_BINARY_DIR}/htdemucs_core.mlmodelc")
+    add_custom_command(
+        OUTPUT "${STEM_MODEL_COMPILED}/coremldata.bin"
+        COMMAND ${CMAKE_COMMAND} -E rm -rf "${STEM_MODEL_COMPILED}"
+        COMMAND xcrun coremlcompiler compile "${AUDIOROLL_STEM_MODEL}" "${CMAKE_CURRENT_BINARY_DIR}"
+        DEPENDS
+            "${AUDIOROLL_STEM_MODEL}/Manifest.json"
+            "${AUDIOROLL_STEM_MODEL}/Data/com.apple.CoreML/model.mlmodel"
+            "${AUDIOROLL_STEM_MODEL}/Data/com.apple.CoreML/weights/weight.bin"
+        COMMENT "Compiling the HTDemucs CoreML model"
+        VERBATIM
+    )
+    add_custom_target(stem-separation-model DEPENDS "${STEM_MODEL_COMPILED}/coremldata.bin")
+    add_dependencies(audioroll-core stem-separation-model)
+    target_compile_definitions(audioroll-core PRIVATE AUDIOROLL_STEM_MODEL_DIR="${STEM_MODEL_COMPILED}")
+else()
+    target_sources(audioroll-core PRIVATE src/stem_separator_stub.cpp)
 endif()
 
 qt_add_library(audioroll-gui-backend STATIC
@@ -164,6 +211,13 @@ if(APPLE)
         COMMAND ${CMAKE_COMMAND} -E copy_directory "${BASIC_PITCH_MODEL_COMPILED}" "$<TARGET_BUNDLE_DIR:AudioRoll>/Contents/Resources/nmp.mlmodelc"
         COMMENT "Bundling Basic Pitch CoreML model into AudioRoll.app"
         VERBATIM)
+    if(AUDIOROLL_STEM_SEPARATION)
+        add_custom_command(TARGET AudioRoll POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E rm -rf "$<TARGET_BUNDLE_DIR:AudioRoll>/Contents/Resources/htdemucs_core.mlmodelc"
+            COMMAND ${CMAKE_COMMAND} -E copy_directory "${STEM_MODEL_COMPILED}" "$<TARGET_BUNDLE_DIR:AudioRoll>/Contents/Resources/htdemucs_core.mlmodelc"
+            COMMENT "Bundling the HTDemucs CoreML model into AudioRoll.app"
+            VERBATIM)
+    endif()
 endif()
 
 audioroll_copy_to_out(AudioRoll)
@@ -182,6 +236,10 @@ if(BUILD_TESTING)
     add_executable(basic-pitch-test tests/basic_pitch.cpp)
     target_link_libraries(basic-pitch-test PRIVATE audioroll-core)
     add_test(NAME basic-pitch COMMAND basic-pitch-test)
+
+    add_executable(stem-separator-test tests/stem_separator.cpp)
+    target_link_libraries(stem-separator-test PRIVATE audioroll-core)
+    add_test(NAME stem-separator COMMAND stem-separator-test)
 
     add_executable(rollhints-test tests/rollhints.cpp)
     target_link_libraries(rollhints-test PRIVATE audioroll-core)

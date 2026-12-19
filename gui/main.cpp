@@ -22,8 +22,9 @@ struct Automation {
     QString videoCodec = QStringLiteral("h264");
     QString audioCodec = QStringLiteral("aac");
     QString hwAccel = QStringLiteral("auto");
+    double seek = -1;
     int scene = 0, select = -1, videoWidth = 1920, videoHeight = 1080, fps = 60, analysis = -1;
-    bool smoke = false, playCheck = false;
+    bool smoke = false, playCheck = false, separateVocals = false, vocal = false;
 };
 
 Automation parse(const QStringList& args) {
@@ -51,6 +52,9 @@ Automation parse(const QStringList& args) {
                 result.videoHeight = parts[1].toInt();
             }
         } else if (args[i] == "--fps" && i + 1 < args.size()) result.fps = args[++i].toInt();
+        else if (args[i] == "--seek" && i + 1 < args.size()) result.seek = args[++i].toDouble();
+        else if (args[i] == "--separate-vocals") result.separateVocals = true;
+        else if (args[i] == "--vocal") result.vocal = true;
         else if (args[i] == "--smoke") result.smoke = true;
         else if (args[i] == "--play-check") result.playCheck = result.smoke = true;
         else if (!args[i].startsWith("--")) result.input = args[i];
@@ -78,6 +82,8 @@ void openInput(QObject* root, QObject* studio, const Automation& job) {
 }
 
 void automate(QObject* root, QObject* studio, const Automation& job) {
+    if (job.vocal) studio->setProperty("vocalMode", true);
+    if (job.separateVocals) studio->setProperty("separateVocals", true);
     if (job.analysis >= 0) {
         studio->setProperty("analysisMode", job.analysis);
     }
@@ -142,6 +148,7 @@ void automate(QObject* root, QObject* studio, const Automation& job) {
             wait->start();
             return;
         }
+        if (job.seek >= 0 && !failed) QMetaObject::invokeMethod(studio, "seek", Q_ARG(double, job.seek));
         if (job.playCheck && !failed) QMetaObject::invokeMethod(studio, "play");
         QTimer::singleShot(job.shot.isEmpty() && !job.playCheck ? 0 : 1000, studio, [=] {
             bool shotSaved = true;

@@ -8,11 +8,19 @@
 
 #include <filesystem>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
 
 namespace audioroll::gui {
+
+// The vocal stem of one loaded sound (see stem_separator.hpp), kept once separated so the analysis can run again
+// without separating again. Shared by a sound's copies and gone with the sound.
+struct StemSlot {
+    std::mutex mutex;
+    std::shared_ptr<const std::vector<std::int16_t>> vocals;
+};
 
 // Everything the GUI needs to show and audition one audio or MIDI entry. Built off the UI thread.
 struct LoadedSound {
@@ -24,6 +32,7 @@ struct LoadedSound {
     unsigned channelPair = 0;
     std::vector<std::vector<unsigned>> channelChoices;
     std::vector<std::int16_t> pcm; // Interleaved stereo.
+    std::shared_ptr<StemSlot> stem = std::make_shared<StemSlot>();
     std::shared_ptr<const DecodedAudio> decoded;
     std::optional<SampleLoop> loop;
     std::vector<std::string> diagnostics;

@@ -5,6 +5,7 @@
 #include "loudness.hpp"
 #include "palette.hpp"
 #include "path_util.hpp"
+#include "stem_separator.hpp"
 #include "videoexporter.hpp"
 
 #include <QAudioSink>
@@ -15,6 +16,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QMediaDevices>
+#include <QPointer>
 #include <QQmlEngine>
 #include <QSaveFile>
 #include <QSettings>
@@ -109,6 +111,7 @@ Studio::Studio(QObject* parent) : QObject(parent), filter_() {
     }
     newTracker_ = QSettings().value("StreamStage/newTracker", false).toBool();
     vocalMode_ = QSettings().value("StreamStage/vocalMode", false).toBool();
+    separateVocals_ = QSettings().value("StreamStage/separateVocals", false).toBool() && stemSeparationAvailable();
     vocalVoice_ = std::clamp(QSettings().value("StreamStage/vocalVoice", 1).toInt(), 0, 2);
     autoVolume_ = QSettings().value("Playback/autoVolume", true).toBool();
     {
@@ -418,6 +421,7 @@ void Studio::dropSpectrogram() {
         made = {};
     }
     cancelRetrack();
+    setSeparationProgress(-1);
     if (!spectrogram_ && !analysing_) return;
     spectrogram_.reset();
     analysing_ = false;
@@ -442,6 +446,24 @@ void Studio::setNewTracker(bool on) {
     QSettings().setValue("StreamStage/newTracker", on);
     emit newTrackerChanged();
     if (spectrogram_ && !analysing_) retrackAsync();
+}
+
+bool Studio::stemSeparationAvailable() const { return stems::available(); }
+
+void Studio::setSeparateVocals(bool on) {
+    if (on && !stemSeparationAvailable()) on = false;
+    if (on == separateVocals_) return;
+    separateVocals_ = on;
+    QSettings().setValue("StreamStage/separateVocals", on);
+    emit separateVocalsChanged();
+    // Another stem means another listening: the notes found so far were heard from a different signal.
+    analyzeAsync();
+}
+
+void Studio::setSeparationProgress(double progress) {
+    if (progress == separationProgress_) return;
+    separationProgress_ = progress;
+    emit separationProgressChanged();
 }
 
 void Studio::setVocalMode(bool on) {
@@ -614,10 +636,40 @@ void Studio::startAnalysis(StreamAnalysis mode) {
         }
         analysisFinished(mode, result, generation, newTracker);
     });
+    const bool separate = mode == StreamAnalysis::BasicPitch && separateVocals_ && stemSeparationAvailable();
+    QPointer<Studio> self(this);
     watcher->setFuture(QtConcurrent::run([sound = current_, cancel, mode, hints = current_->rollHints,
-                                          tracker = tracker()] {
+                                          tracker = tracker(), separate, self, token] {
+        // With "Separate vocals" Basic Pitch listens to the isolated voice, which is made once per sound.
+        std::shared_ptr<const std::vector<std::int16_t>> vocals;
+        if (separate) {
+            {
+                std::lock_guard<std::mutex> lock(sound->stem->mutex);
+                vocals = sound->stem->vocals;
+            }
+            if (!vocals) {
+                const auto progress = [self, token](double fraction) {
+                    if (!self) return;
+                    QMetaObject::invokeMethod(self.data(), [self, token, fraction] {
+                        if (self && token == self->analysisToken_) self->setSeparationProgress(fraction);
+                    }, Qt::QueuedConnection);
+                };
+                auto stem = stems::separateVocals(sound->pcm, sound->rate, cancel.get(), progress);
+                if (stem.empty()) {
+                    if (!cancel->load() && self)
+                        QMetaObject::invokeMethod(self.data(), [self] {
+                            if (self) self->report(tr("Could not separate the vocals from this track"), true);
+                        }, Qt::QueuedConnection);
+                    return std::make_shared<const Spectrogram>();
+                }
+                vocals = std::make_shared<const std::vector<std::int16_t>>(std::move(stem));
+                std::lock_guard<std::mutex> lock(sound->stem->mutex);
+                sound->stem->vocals = vocals;
+            }
+        }
+        const auto& heard = vocals ? *vocals : sound->pcm;
         return std::make_shared<const Spectrogram>(
-            analyzeSpectrogram(sound->pcm, sound->rate, cancel.get(), mode, sound->loop, &hints, tracker));
+            analyzeSpectrogram(heard, sound->rate, cancel.get(), mode, sound->loop, &hints, tracker));
     }));
 }
 
@@ -625,6 +677,7 @@ void Studio::analysisFinished(StreamAnalysis mode, std::shared_ptr<const Spectro
                               bool newTracker) {
     auto& made = analysis(mode);
     made.cancel.reset();
+    if (mode == StreamAnalysis::BasicPitch) setSeparationProgress(-1);
     if (result && !result->empty()) {
         made.grid = std::move(result);
         made.generation = generation;

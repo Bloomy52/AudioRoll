@@ -242,3 +242,7 @@ CTestTestfile.cmake
 _deps
 CMakeUserPresets.json
 
+
+# Optional stem-separation model, built locally (tools/stems/README.md)
+/src/models/htdemucs/
+.venv-stems/

@@ -82,6 +82,13 @@ ColumnLayout {
                 onClicked: root.studio.vocalMode = !root.studio.vocalMode
                 tip: qsTr("Follow a single sung melody line: vibrato and consonant dips stay one note and harmonic ghosts are dropped. Turn off for chords and full mixes.")
             }
+            ToggleButton {
+                visible: !root.studio.usingMidi && root.studio.analysisMode === 3 && root.studio.stemSeparationAvailable
+                text: qsTr("Separate vocals")
+                on: root.studio.separateVocals
+                onClicked: root.studio.separateVocals = !root.studio.separateVocals
+                tip: qsTr("Pull the voices out of the mix with a stem separator before finding notes, so the band stops being heard as notes. It takes a little longer, once per track. Works with or without Vocal.")
+            }
             PillComboBox {
                 visible: !root.studio.usingMidi && root.studio.analysisMode === 3 && root.studio.vocalMode
                 implicitWidth: 150
@@ -214,7 +221,9 @@ ColumnLayout {
             anchors.centerIn: parent
             anchors.verticalCenterOffset: -roll.keyboardTop / 2 + roll.height / 4
             visible: root.studio.analysing && !root.studio.usingMidi
-            text: root.studio.analysisMode > 0 ? qsTr("Finding notes…") : qsTr("Listening to the audio…")
+            text: root.studio.separationProgress >= 0
+                ? qsTr("Separating vocals… %1%").arg(Math.round(root.studio.separationProgress * 100))
+                : root.studio.analysisMode > 0 ? qsTr("Finding notes…") : qsTr("Listening to the audio…")
             color: Theme.textDim
             font.pixelSize: 14
         }
