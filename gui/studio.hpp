@@ -70,10 +70,10 @@ class Studio : public QObject {
     // Prototype: detailed notes tracked by the hidden Markov tracker instead of the rules. Saved; re-tracks in place.
     Q_PROPERTY(bool newTracker READ newTracker WRITE setNewTracker NOTIFY newTrackerChanged)
     Q_PROPERTY(bool vocalMode READ vocalMode WRITE setVocalMode NOTIFY vocalModeChanged)
-    // Vocal mode only. Which singer the melody line is traced for: 0 low, 1 typical, 2 high. Saved.
+    // Vocal mode only. Which singer the melody line is traced for: 0 low, 1 typical, 2 high. Saved for each file.
     Q_PROPERTY(int vocalVoice READ vocalVoice WRITE setVocalVoice NOTIFY vocalModeChanged)
     // Vocal mode only: where the singing is, in seconds (-1 for the start / end of the track). The roll shows no
-    // melody line outside it, which silences instrumental intros, solos and outros. Reset for each sound.
+    // melody line outside it, which silences instrumental intros, solos and outros. Kept per file.
     Q_PROPERTY(double vocalStart READ vocalStart NOTIFY vocalTrimChanged)
     Q_PROPERTY(double vocalEnd READ vocalEnd NOTIFY vocalTrimChanged)
     // Where an audio file's roll comes from: an analysisMode, or 4 for its MIDI sidecar.
@@ -383,6 +383,8 @@ private:
     std::shared_ptr<const Spectrogram> trimSource_, trimmed_;
     double trimmedStart_ = -1, trimmedEnd_ = -1;
     void refreshShown();
+    void saveVocalTrim() const;
+    void restoreVocalTrim();
     NoteTracker tracker() const { return newTracker_ ? NoteTracker::Hmm : NoteTracker::Rules; }
     QString currentName_, currentSet_, exportFolder_;
     int pending_ = -1;
