@@ -501,10 +501,25 @@ std::shared_ptr<const Spectrogram> Studio::displayed(const std::shared_ptr<const
     };
     clear(0, from);
     clear(std::max(to, from), copy->rows);
-    std::erase_if(copy->contours, [&](const PitchContour& c) {
-        const auto end = std::size_t(c.startRow) + c.pitch.size();
-        return std::size_t(c.startRow) < from || end > std::max(to, from);
-    });
+    // Ribbons are cut to the sung rows rather than dropped, so one crossing a marker keeps its sung part.
+    const auto keepTo = std::max(to, from);
+    std::vector<PitchContour> cut;
+    for (auto& c : copy->contours) {
+        const auto begin = std::size_t(c.startRow), end = begin + c.pitch.size();
+        const auto lo = std::max(begin, from), hi = std::min(end, keepTo);
+        if (lo >= hi) continue;
+        if (lo != begin || hi != end) {
+            PitchContour part;
+            part.startRow = std::uint32_t(lo);
+            part.pitch.assign(c.pitch.begin() + std::ptrdiff_t(lo - begin), c.pitch.begin() + std::ptrdiff_t(hi - begin));
+            if (!c.strength.empty())
+                part.strength.assign(c.strength.begin() + std::ptrdiff_t(lo - begin), c.strength.begin() + std::ptrdiff_t(hi - begin));
+            cut.push_back(std::move(part));
+        } else {
+            cut.push_back(std::move(c));
+        }
+    }
+    copy->contours = std::move(cut);
     self->trimSource_ = voice;
     self->trimmed_ = copy;
     self->trimmedStart_ = vocalStart_;

@@ -477,10 +477,11 @@ void trackMelody(float* prob, const float* onset, std::size_t rows, std::size_t 
     // longer dead-steady run is given up on.
     constexpr std::size_t steadyRowsHigh = 600;
     constexpr std::size_t highKey = std::size_t(72 - spectrumFirstKey); // C5
+    constexpr float freshOnset = 0.5f; // A new note starting on the same key ends the previous steady stretch.
     for (std::size_t r = 0; r < rows;) {
-        std::size_t end = r;
-        while (end < rows && path[end] == path[r]) ++end;
+        std::size_t end = r + 1;
         const auto k = std::size_t(path[r]);
+        while (end < rows && path[end] == path[r] && !(k < keys && onset[end * keys + k] >= freshOnset)) ++end;
         if (k < keys && end - r >= (k >= highKey ? steadyRowsHigh : steadyRows)) {
             std::size_t wobble = 0;
             for (std::size_t i = r; i < end; ++i) {

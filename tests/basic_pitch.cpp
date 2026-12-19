@@ -241,6 +241,20 @@ int main() {
             ok &= check(litKeys(prob, 200) == std::vector<std::size_t>{a4}, "trackMelody keeps a long wobbling note");
         }
 
+        // Repeated notes on one pitch, each with its own onset, are not one dead-steady sustain.
+        {
+            const std::size_t longRows = 500;
+            std::vector<float> prob(longRows * keys, 0.0f), onset(longRows * keys, 0.0f);
+            for (std::size_t n = 0; n < 8; ++n) {
+                const std::size_t start = 10 + n * 50;
+                for (std::size_t r = start; r < start + 46; ++r) prob[r * keys + a4] = 0.7f;
+                onset[start * keys + a4] = 0.9f;
+            }
+            bp::detail::trackMelody(prob.data(), onset.data(), longRows, keys);
+            ok &= check(litKeys(prob, 10 + 3 * 50 + 20) == std::vector<std::size_t>{a4},
+                        "trackMelody keeps repeated notes that each start with an onset");
+        }
+
         // A quiet sung note is kept rather than lost to silence.
         {
             std::vector<float> prob(rows * keys, 0.0f), onset(rows * keys, 0.0f);
