@@ -208,7 +208,8 @@ double SpectrumRoll::pacePlayback(double target, double paced, double blend) con
 // The analysis arriving (or going) leaves the roll's motion alone: a scrub in progress carries on.
 void SpectrumRoll::gridChanged() {
     const auto previous = grid_;
-    grid_ = studio_ ? studio_->spectrogram() : nullptr;
+    // A video export draws the grid it started with: choosing another voice or trim meanwhile leaves it alone.
+    if (!(fixedTime_ >= 0 && grid_)) grid_ = studio_ ? studio_->spectrogram() : nullptr;
     // The standard and vocal grids of one listening trade places without moving the keys; those dissolve into each other.
     crossfade_ = previous && grid_ && !previous->empty() && !grid_->empty() &&
                  previous->sameListening(*grid_);
