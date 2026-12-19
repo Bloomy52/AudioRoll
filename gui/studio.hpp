@@ -69,6 +69,13 @@ class Studio : public QObject {
     Q_PROPERTY(int analysisMode READ analysisMode WRITE setAnalysisMode NOTIFY analysisModeChanged)
     // Prototype: detailed notes tracked by the hidden Markov tracker instead of the rules. Saved; re-tracks in place.
     Q_PROPERTY(bool newTracker READ newTracker WRITE setNewTracker NOTIFY newTrackerChanged)
+    Q_PROPERTY(bool vocalMode READ vocalMode WRITE setVocalMode NOTIFY vocalModeChanged)
+    // Vocal mode only. Which singer the melody line is traced for: 0 low, 1 typical, 2 high. Saved.
+    Q_PROPERTY(int vocalVoice READ vocalVoice WRITE setVocalVoice NOTIFY vocalModeChanged)
+    // Vocal mode only: where the singing is, in seconds (-1 for the start / end of the track). The roll shows no
+    // melody line outside it, which silences instrumental intros, solos and outros. Reset for each sound.
+    Q_PROPERTY(double vocalStart READ vocalStart NOTIFY vocalTrimChanged)
+    Q_PROPERTY(double vocalEnd READ vocalEnd NOTIFY vocalTrimChanged)
     // Where an audio file's roll comes from: an analysisMode, or 4 for its MIDI sidecar.
     Q_PROPERTY(int rollSource READ rollSource WRITE setRollSource NOTIFY rollSourceChanged)
     Q_PROPERTY(bool hasMidi READ hasMidi NOTIFY rollSourceChanged)
@@ -150,6 +157,16 @@ public:
     int analysisMode() const { return int(analysisMode_); }
     void setAnalysisMode(int mode);
     bool newTracker() const { return newTracker_; }
+    bool vocalMode() const { return vocalMode_; }
+    void setVocalMode(bool on);
+    int vocalVoice() const { return vocalVoice_; }
+    void setVocalVoice(int voice);
+    double vocalStart() const { return vocalStart_; }
+    double vocalEnd() const { return vocalEnd_; }
+    Q_INVOKABLE void setVocalStart(double seconds); // Negative clears.
+    Q_INVOKABLE void setVocalEnd(double seconds);
+    Q_INVOKABLE void clearVocalTrim();
+    std::shared_ptr<const Spectrogram> displayed(const std::shared_ptr<const Spectrogram>& grid) const;
     void setNewTracker(bool on);
     std::shared_ptr<const Spectrogram> spectrogram() const { return spectrogram_; }
 
@@ -270,6 +287,8 @@ signals:
     void spectrogramChanged();
     void analysisModeChanged();
     void newTrackerChanged();
+    void vocalModeChanged();
+    void vocalTrimChanged();
     void rollSourceChanged();
     void videoChanged();
     void spatialChanged();
@@ -357,6 +376,13 @@ private:
     std::shared_ptr<std::atomic<bool>> cancelRetrack_;
     StreamAnalysis analysisMode_ = StreamAnalysis::Detailed;
     bool newTracker_ = false;
+    bool vocalMode_ = false; // Basic Pitch traces one sung melody line.
+    int vocalVoice_ = 1;
+    double vocalStart_ = -1, vocalEnd_ = -1;
+    // The trimmed copy last shown, so toggling or scrubbing does not copy the grid again.
+    std::shared_ptr<const Spectrogram> trimSource_, trimmed_;
+    double trimmedStart_ = -1, trimmedEnd_ = -1;
+    void refreshShown();
     NoteTracker tracker() const { return newTracker_ ? NoteTracker::Hmm : NoteTracker::Rules; }
     QString currentName_, currentSet_, exportFolder_;
     int pending_ = -1;

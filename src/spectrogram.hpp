@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <vector>
 
@@ -48,6 +49,21 @@ struct Spectrogram {
     // Detailed mode only: each cell's level as fitted, before note tracking, and its pitch evidence, kept so the notes
     // can be tracked again under new hints without listening to the stream again.
     std::vector<std::uint8_t> fitted, evidence;
+    // Basic Pitch only: the same listening traced as a single sung melody line, made alongside this grid so the
+    // two can be switched between at once. Shares this grid's key window.
+    // `vocal` suits a typical lead voice; the other two are the same line for lower and higher voices (what counts as
+    // accompaniment below the singer differs), see VocalVoice.
+    std::shared_ptr<const Spectrogram> vocal, vocalLow, vocalHigh;
+    const std::shared_ptr<const Spectrogram>& vocalFor(int voice) const {
+        return voice == 0 ? vocalLow : voice == 2 ? vocalHigh : vocal;
+    }
+    bool sameListening(const Spectrogram& other) const {
+        const auto is = [&](const Spectrogram* g) { return g == &other; };
+        return is(vocal.get()) || is(vocalLow.get()) || is(vocalHigh.get()) || other.sameListeningAs(*this);
+    }
+    bool sameListeningAs(const Spectrogram& base) const {
+        return base.vocal.get() == this || base.vocalLow.get() == this || base.vocalHigh.get() == this;
+    }
     // A window onto the keys that hold the music, padded to whole octaves (C to B) of at least three.
     int firstKey = 36, lastKey = 95;
 

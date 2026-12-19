@@ -12,6 +12,11 @@ ColumnLayout {
     required property Studio studio
     spacing: 10
 
+    function clock(seconds) {
+        const whole = Math.floor(seconds)
+        return Math.floor(whole / 60) + ":" + String(whole % 60).padStart(2, "0")
+    }
+
     Settings {
         id: settings
         category: "StreamStage"
@@ -69,6 +74,39 @@ ColumnLayout {
                 on: settings.showContours
                 onClicked: settings.showContours = !settings.showContours
                 tip: qsTr("Overlay continuous pitch ribbons for vibrato, slides, and pitch bends detected by Basic Pitch.")
+            }
+            ToggleButton {
+                visible: !root.studio.usingMidi && root.studio.analysisMode === 3
+                text: qsTr("Vocal")
+                on: root.studio.vocalMode
+                onClicked: root.studio.vocalMode = !root.studio.vocalMode
+                tip: qsTr("Follow a single sung melody line: vibrato and consonant dips stay one note and harmonic ghosts are dropped. Turn off for chords and full mixes.")
+            }
+            PillComboBox {
+                visible: !root.studio.usingMidi && root.studio.analysisMode === 3 && root.studio.vocalMode
+                implicitWidth: 150
+                model: [qsTr("Typical voice"), qsTr("Low voice"), qsTr("High voice")]
+                // Stored as 0 low, 1 typical, 2 high; listed typical first.
+                readonly property var voiceOf: [1, 0, 2]
+                currentIndex: voiceOf.indexOf(root.studio.vocalVoice)
+                Accessible.name: qsTr("Singer's voice")
+                ToolTip.visible: hovered
+                ToolTip.text: qsTr("Which notes count as the singer and which as accompaniment. Pick Low for bass and baritone leads, High for sopranos, to stop the line dropping onto the band.")
+                onActivated: index => root.studio.vocalVoice = voiceOf[index]
+            }
+            PillButton {
+                readonly property bool trimmed: root.studio.vocalStart >= 0
+                visible: !root.studio.usingMidi && root.studio.analysisMode === 3 && root.studio.vocalMode
+                text: trimmed ? qsTr("Sung from %1").arg(root.clock(root.studio.vocalStart)) : qsTr("Sung from here")
+                tip: qsTr("Mark the playhead as where the singing starts. Nothing before it is drawn, which silences an instrumental intro.")
+                onClicked: root.studio.setVocalStart(trimmed ? -1 : root.studio.position)
+            }
+            PillButton {
+                readonly property bool trimmed: root.studio.vocalEnd >= 0
+                visible: !root.studio.usingMidi && root.studio.analysisMode === 3 && root.studio.vocalMode
+                text: trimmed ? qsTr("Sung until %1").arg(root.clock(root.studio.vocalEnd)) : qsTr("Sung until here")
+                tip: qsTr("Mark the playhead as where the singing ends. Nothing after it is drawn. Click again to clear.")
+                onClicked: root.studio.setVocalEnd(trimmed ? -1 : root.studio.position)
             }
             ToggleButton {
                 visible: !root.studio.usingMidi && root.studio.analysisMode === 1

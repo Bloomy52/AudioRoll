@@ -371,6 +371,138 @@ std::vector<NoteEvent> decodeNotes(const float* frames, const float* onsets, std
     return events;
 }
 
+void trackMelody(float* prob, const float* onset, std::size_t rows, std::size_t keys, float lowestVoice) {
+    if (!prob || !onset || rows == 0 || keys == 0) return;
+
+    // Viterbi over "silent" or "sounding key k" per row. Staying on a key is free, so vibrato that makes the model
+    // flick between neighbouring semitones, or a consonant that dips the activation for a moment, stays one note.
+    // Jumping to another key costs more the further it goes (octave ghosts rarely win), and costs less when the
+    // model reports a fresh onset there, so genuinely new notes still start where they should.
+    constexpr float voicedFloor = 0.22f;   // Activation below this counts against sounding...
+    constexpr float dipLimit = -0.03f;     // ...but only a little, so a brief dip does not end the note.
+    constexpr float silenceCost = 0.12f;   // Entering or leaving silence.
+    constexpr float stepCost = 0.15f;      // Moving one semitone.
+    constexpr float extraSemitone = 0.03f; // Each further semitone.
+    constexpr float maxJumpCost = 0.60f;
+    constexpr std::size_t reach = 12;      // Farther jumps go through silence.
+
+    // Where a voice can be. Basic Pitch hears the bass line and pads as readily as the singer, and in a band mix they
+    // are the strongest thing going, so activations are weighed by register before they compete: full weight across
+    // the singing range (E3 to C6), fading to nothing toward the bass (below about G2) and softly toward the top
+    // (above C6). A bass note therefore only wins when nothing sounds in the voice's range, and then only barely.
+    const float shift = lowestVoice - 55.0f; // The whole low fade moves with the voice.
+    const float voiceLow = lowestVoice;    // MIDI note (G3 by default): full weight from here...
+    const float voiceFloor = 43.0f + shift;    // ...fading (squared, so G2-E3 accompaniment cannot outbid silence)...
+    constexpr float bassWeight = 0.10f;    // ...from this weight at G2...
+    const float bassGone = 38.0f + shift;  // ...and to nothing here (D2).
+    constexpr float voiceHigh = 81.0f;     // Full weight up to A5 (bells and celesta live above)...
+    constexpr float highEdge = 91.0f;      // ...fading to highWeight here...
+    constexpr float highWeight = 0.55f;
+    constexpr float highGone = 100.0f;     // ...and to nothing by here.
+
+    const std::size_t states = keys + 1; // Last state is silence.
+    const std::size_t silent = keys;
+    std::vector<float> score(states, 0.0f), next(states, 0.0f);
+    std::vector<std::uint16_t> from(rows * states, 0);
+
+    std::vector<float> weight(keys);
+    for (std::size_t k = 0; k < keys; ++k) {
+        const float midi = float(spectrumFirstKey) + float(k);
+        const auto ramp = [](float v, float a, float b, float from, float to) {
+            return from + (to - from) * std::clamp((v - a) / (b - a), 0.0f, 1.0f);
+        };
+        if (midi < voiceFloor) weight[k] = ramp(midi, bassGone, voiceFloor, 0.0f, bassWeight);
+        else if (midi < voiceLow) {
+            const float t = ramp(midi, voiceFloor, voiceLow, 0.0f, 1.0f);
+            weight[k] = bassWeight + (1.0f - bassWeight) * t * t;
+        }
+        else if (midi <= voiceHigh) weight[k] = 1.0f;
+        else if (midi < highEdge) weight[k] = ramp(midi, voiceHigh, highEdge, 1.0f, highWeight);
+        else weight[k] = ramp(midi, highEdge, highGone, highWeight, 0.0f);
+    }
+
+    const auto jumpCost = [&](std::size_t a, std::size_t b, std::size_t row) {
+        const std::size_t d = a > b ? a - b : b - a;
+        const float base = std::min(maxJumpCost, stepCost + extraSemitone * float(d - 1));
+        const float fresh = std::clamp(onset[row * keys + b], 0.0f, 1.0f);
+        return base * (1.0f - 0.8f * fresh);
+    };
+
+    for (std::size_t r = 0; r < rows; ++r) {
+        const float* p = prob + r * keys;
+        for (std::size_t k = 0; k < keys; ++k) {
+            float best = score[silent] - silenceCost * (1.0f - 0.8f * std::clamp(onset[r * keys + k], 0.0f, 1.0f));
+            std::size_t arg = silent;
+            const std::size_t lo = k > reach ? k - reach : 0;
+            const std::size_t hi = std::min(keys - 1, k + reach);
+            for (std::size_t j = lo; j <= hi; ++j) {
+                const float s = score[j] - (j == k ? 0.0f : jumpCost(j, k, r));
+                if (s > best) {
+                    best = s;
+                    arg = j;
+                }
+            }
+            next[k] = best + std::max(dipLimit, p[k] * weight[k] - voicedFloor);
+            from[r * states + k] = std::uint16_t(arg);
+        }
+        float best = score[silent];
+        std::size_t arg = silent;
+        for (std::size_t j = 0; j < keys; ++j) {
+            if (score[j] - silenceCost > best) {
+                best = score[j] - silenceCost;
+                arg = j;
+            }
+        }
+        next[silent] = best;
+        from[r * states + silent] = std::uint16_t(arg);
+        score.swap(next);
+    }
+
+    std::size_t state = silent;
+    for (std::size_t j = 0; j < keys; ++j)
+        if (score[j] > score[state]) state = j;
+
+    std::vector<std::uint16_t> path(rows);
+    for (std::size_t r = rows; r-- > 0;) {
+        path[r] = std::uint16_t(state);
+        state = from[r * states + state];
+    }
+
+    // Voice gate. A singer's long note wobbles, so the model also lights the neighbouring semitones; an orchestral
+    // line, chime or pad held for seconds sits dead steady. Long runs with no such spread are not the singer.
+    constexpr std::size_t steadyRows = 250;   // 2.5 s at the 10 ms hop.
+    constexpr float spreadLevel = 0.15f;
+    constexpr float minSpread = 0.08f;
+    // Belted climax notes are held steady too, and sit where chimes and strings do not, so up there only a much
+    // longer dead-steady run is given up on.
+    constexpr std::size_t steadyRowsHigh = 600;
+    constexpr std::size_t highKey = std::size_t(72 - spectrumFirstKey); // C5
+    constexpr float freshOnset = 0.5f; // A new note starting on the same key ends the previous steady stretch.
+    for (std::size_t r = 0; r < rows;) {
+        std::size_t end = r + 1;
+        const auto k = std::size_t(path[r]);
+        while (end < rows && path[end] == path[r] && !(k < keys && onset[end * keys + k] >= freshOnset)) ++end;
+        if (k < keys && end - r >= (k >= highKey ? steadyRowsHigh : steadyRows)) {
+            std::size_t wobble = 0;
+            for (std::size_t i = r; i < end; ++i) {
+                const float* q = prob + i * keys;
+                if ((k > 0 && q[k - 1] >= spreadLevel) || (k + 1 < keys && q[k + 1] >= spreadLevel)) ++wobble;
+            }
+            if (float(wobble) < minSpread * float(end - r)) std::fill(path.begin() + r, path.begin() + end, std::uint16_t(silent));
+        }
+        r = end;
+    }
+
+    for (std::size_t r = 0; r < rows; ++r) {
+        float* p = prob + r * keys;
+        const auto k = std::size_t(path[r]);
+        // Held notes keep the activation they have; bridged dips are lifted just enough to stay drawn.
+        const float kept = k < keys ? std::max(p[k], noteSolid) : 0.0f;
+        std::fill(p, p + keys, 0.0f);
+        if (k < keys) p[k] = kept;
+    }
+}
+
 std::vector<PitchContour> extractContours(const float* contours, std::size_t nFrames,
                                           const Spectrogram& grid) {
     std::vector<PitchContour> result;
@@ -513,11 +645,9 @@ Spectrogram analyze(const std::vector<std::int16_t>& stereo, unsigned rate,
     const auto hopFrames = std::max<std::size_t>(1, std::size_t(std::lround(rate * spectrumHop)));
     grid.hop = double(hopFrames) / double(rate);
     grid.rows = origFrames / hopFrames + 1;
-    grid.level.assign(grid.rows * spectrumKeys, 0);
-    grid.balance.assign(grid.rows * spectrumKeys, 128);
 
-    std::vector<float> keyProb(grid.rows, 0.0f);
-    std::vector<float> keyOnset(grid.rows, 0.0f);
+    std::vector<float> probMat(grid.rows * spectrumKeys, 0.0f);
+    std::vector<float> onsetMat(grid.rows * spectrumKeys, 0.0f);
 
     const auto sampleAt = [](const std::vector<float>& buf, std::size_t frames, double pos, std::size_t bin) {
         const double clamped = std::clamp(pos, 0.0, double(frames - 1));
@@ -537,63 +667,118 @@ Spectrogram analyze(const std::vector<std::int16_t>& stereo, unsigned rate,
             const double pos = secondsToFrame(double(r) * grid.hop);
             const float lp = sampleAt(leftAct.note, nFrames, pos, bin);
             const float lo = sampleAt(leftAct.onset, nFrames, pos, bin);
+            const auto at = r * spectrumKeys + std::size_t(key);
             if (monoInput) {
-                keyProb[r] = lp;
-                keyOnset[r] = lo;
+                probMat[at] = lp;
+                onsetMat[at] = lo;
             } else {
                 const float rp = sampleAt(rightAct.note, nFrames, pos, bin);
                 const float ro = sampleAt(rightAct.onset, nFrames, pos, bin);
-                keyProb[r] = std::max(lp, rp);
-                keyOnset[r] = std::max(lo, ro);
+                probMat[at] = std::max(lp, rp);
+                onsetMat[at] = std::max(lo, ro);
             }
-        }
-
-        // Bridge 1-2 row dips inside confident notes without carving dark flash holes.
-        for (std::size_t r = 1; r + 1 < grid.rows; ++r) {
-            if (keyProb[r] >= noteFloor || keyProb[r - 1] < noteFloor) continue;
-            std::size_t next = r;
-            while (next < grid.rows && keyProb[next] < noteFloor && next - r <= 2) ++next;
-            if (next < grid.rows && keyProb[next] >= noteFloor && next - r <= 2) {
-                const float fill = std::min(keyProb[r - 1], keyProb[next]);
-                for (std::size_t k = r; k < next; ++k) keyProb[k] = std::max(keyProb[k], fill);
-            }
-        }
-
-        // Drop faint flecks shorter than minRunRows (~30 ms) unless strongly confident.
-        for (std::size_t r = 0; r < grid.rows;) {
-            if (keyProb[r] < noteFloor) {
-                ++r;
-                continue;
-            }
-            std::size_t end = r;
-            float peak = 0.0f;
-            for (; end < grid.rows && keyProb[end] >= noteFloor; ++end) peak = std::max(peak, keyProb[end]);
-            const bool keep = (end - r >= minRunRows) || peak >= fleckKeepPeak;
-            if (keep) {
-                for (std::size_t k = r; k < end; ++k) {
-                    const auto idx = k * spectrumKeys + std::size_t(key);
-                    grid.level[idx] = probabilityToLevel(keyProb[k], keyOnset[k]);
-                }
-            }
-            r = end;
         }
     }
 
-    // Build combined stereo contour activation matrix [nFrames x contourBins] and extract smooth pitch ribbons.
-    if (monoInput) {
-        grid.contours = detail::extractContours(leftAct.contour.data(), nFrames, grid);
-    } else {
-        std::vector<float> combinedContour(nFrames * contourBins, 0.0f);
+    // The pitch contours are shared by the two grids.
+    std::vector<float> combinedContour;
+    const float* contourData = leftAct.contour.data();
+    if (!monoInput) {
+        combinedContour.resize(nFrames * contourBins);
         for (std::size_t i = 0; i < combinedContour.size(); ++i)
             combinedContour[i] = std::max(leftAct.contour[i], rightAct.contour[i]);
-        grid.contours = detail::extractContours(combinedContour.data(), nFrames, grid);
+        contourData = combinedContour.data();
     }
-    if (cancel && cancel->load()) return {};
-    estimateStereoBalance(stereo, rate, loop, cancel, grid);
-    if (cancel && cancel->load()) return {};
-    audioroll::detail::chooseRange(grid, StreamAnalysis::Detailed, cancel);
-    if (cancel && cancel->load()) return {};
-    return grid;
+
+    // Turns note activations into a drawn grid: bridges tiny dips, drops flecks, sets levels, ribbons and balance.
+    const auto build = [&](const std::vector<float>& probs) -> std::optional<Spectrogram> {
+        Spectrogram out;
+        out.hop = grid.hop;
+        out.rows = grid.rows;
+        out.level.assign(out.rows * spectrumKeys, 0);
+        out.balance.assign(out.rows * spectrumKeys, 128);
+
+        std::vector<float> keyProb(out.rows, 0.0f);
+        std::vector<float> keyOnset(out.rows, 0.0f);
+        for (int key = 0; key < spectrumKeys; ++key) {
+            if (cancel && cancel->load()) return std::nullopt;
+            const int midi = spectrumFirstKey + key;
+            if (midi < midiOffset || midi >= midiOffset + int(freqBins)) continue;
+            for (std::size_t r = 0; r < out.rows; ++r) {
+                keyProb[r] = probs[r * spectrumKeys + std::size_t(key)];
+                keyOnset[r] = onsetMat[r * spectrumKeys + std::size_t(key)];
+            }
+
+            // Bridge 1-2 row dips inside confident notes without carving dark flash holes.
+            for (std::size_t r = 1; r + 1 < out.rows; ++r) {
+                if (keyProb[r] >= noteFloor || keyProb[r - 1] < noteFloor) continue;
+                std::size_t next = r;
+                while (next < out.rows && keyProb[next] < noteFloor && next - r <= 2) ++next;
+                if (next < out.rows && keyProb[next] >= noteFloor && next - r <= 2) {
+                    const float fill = std::min(keyProb[r - 1], keyProb[next]);
+                    for (std::size_t k = r; k < next; ++k) keyProb[k] = std::max(keyProb[k], fill);
+                }
+            }
+
+            // Drop faint flecks shorter than minRunRows (~30 ms) unless strongly confident.
+            for (std::size_t r = 0; r < out.rows;) {
+                if (keyProb[r] < noteFloor) {
+                    ++r;
+                    continue;
+                }
+                std::size_t end = r;
+                float peak = 0.0f;
+                for (; end < out.rows && keyProb[end] >= noteFloor; ++end) peak = std::max(peak, keyProb[end]);
+                const bool keep = (end - r >= minRunRows) || peak >= fleckKeepPeak;
+                if (keep) {
+                    for (std::size_t k = r; k < end; ++k) {
+                        const auto idx = k * spectrumKeys + std::size_t(key);
+                        out.level[idx] = probabilityToLevel(keyProb[k], keyOnset[k]);
+                    }
+                }
+                r = end;
+            }
+        }
+
+        out.contours = detail::extractContours(contourData, nFrames, out);
+        if (cancel && cancel->load()) return std::nullopt;
+        estimateStereoBalance(stereo, rate, loop, cancel, out);
+        if (cancel && cancel->load()) return std::nullopt;
+        audioroll::detail::chooseRange(out, StreamAnalysis::Detailed, cancel);
+        if (cancel && cancel->load()) return std::nullopt;
+        return out;
+    };
+
+    auto standard = build(probMat);
+    if (!standard) return {};
+    // The melody line is traced from the same activations three times, for a typical, a low and a high lead voice.
+    // Each trace works on its own copy (a few MB) so none depends on another's result.
+    constexpr float voices[3] = {55.0f, 48.0f, 58.0f}; // Standard (G3), low (C3), high (A#3): lowest voiced note.
+    std::optional<Spectrogram> traced[3];
+    for (int v = 0; v < 3; ++v) {
+        std::vector<float> line = v == 2 ? std::move(probMat) : probMat;
+        detail::trackMelody(line.data(), onsetMat.data(), standard->rows, spectrumKeys, voices[v]);
+        if (cancel && cancel->load()) return {};
+        traced[v] = build(line);
+        if (!traced[v]) return {};
+    }
+
+    // One keyboard for all of them, so switching between them never moves the keys.
+    int first = standard->firstKey, last = standard->lastKey;
+    for (const auto& t : traced) {
+        first = std::min(first, t->firstKey);
+        last = std::max(last, t->lastKey);
+    }
+    standard->firstKey = first;
+    standard->lastKey = last;
+    for (auto& t : traced) {
+        t->firstKey = first;
+        t->lastKey = last;
+    }
+    standard->vocal = std::make_shared<const Spectrogram>(std::move(*traced[0]));
+    standard->vocalLow = std::make_shared<const Spectrogram>(std::move(*traced[1]));
+    standard->vocalHigh = std::make_shared<const Spectrogram>(std::move(*traced[2]));
+    return std::move(*standard);
 }
 
 } // namespace audioroll::basic_pitch

@@ -66,6 +66,7 @@ private:
     QString rangeSound_; // Scene, ID and name of the sound whose analysis chose the key range; empty for none.
     int mode_ = ByPitch;
     bool dirtyTiles_ = true;
+    bool crossfade_ = false; // The tiles about to be rebuilt dissolve from the ones on screen.
     bool dirtyContours_ = true;
     bool showPercussion_ = true;
     bool showContours_ = true;

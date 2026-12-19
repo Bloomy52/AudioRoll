@@ -96,6 +96,8 @@ Studio::Studio(QObject* parent) : QObject(parent), filter_() {
         if (analysisMode_ == StreamAnalysis::BasicPitch && !basicPitchAvailable()) analysisMode_ = StreamAnalysis::Detailed;
     }
     newTracker_ = QSettings().value("StreamStage/newTracker", false).toBool();
+    vocalMode_ = QSettings().value("StreamStage/vocalMode", false).toBool();
+    vocalVoice_ = std::clamp(QSettings().value("StreamStage/vocalVoice", 1).toInt(), 0, 2);
     autoVolume_ = QSettings().value("Playback/autoVolume", true).toBool();
     {
         const QSettings settings;
@@ -232,6 +234,10 @@ void Studio::setBusy(int delta, const QString& text) {
 }
 
 void Studio::clearCurrent() {
+    vocalStart_ = vocalEnd_ = -1;
+    trimSource_.reset();
+    trimmed_.reset();
+    emit vocalTrimChanged();
     teardownAudio();
     dropSpectrogram();
     current_.reset();
@@ -426,6 +432,101 @@ void Studio::setNewTracker(bool on) {
     if (spectrogram_ && !analysing_) retrackAsync();
 }
 
+void Studio::setVocalMode(bool on) {
+    if (on == vocalMode_) return;
+    vocalMode_ = on;
+    QSettings().setValue("StreamStage/vocalMode", on);
+    emit vocalModeChanged();
+    refreshShown();
+}
+
+void Studio::setVocalVoice(int voice) {
+    voice = std::clamp(voice, 0, 2);
+    if (voice == vocalVoice_) return;
+    vocalVoice_ = voice;
+    QSettings().setValue("StreamStage/vocalVoice", voice);
+    emit vocalModeChanged();
+    refreshShown();
+}
+
+void Studio::setVocalStart(double seconds) {
+    const auto value = seconds < 0 ? -1.0 : seconds;
+    if (value == vocalStart_) return;
+    vocalStart_ = value;
+    emit vocalTrimChanged();
+    refreshShown();
+}
+
+void Studio::setVocalEnd(double seconds) {
+    const auto value = seconds < 0 ? -1.0 : seconds;
+    if (value == vocalEnd_) return;
+    vocalEnd_ = value;
+    emit vocalTrimChanged();
+    refreshShown();
+}
+
+void Studio::clearVocalTrim() {
+    if (vocalStart_ < 0 && vocalEnd_ < 0) return;
+    vocalStart_ = vocalEnd_ = -1;
+    emit vocalTrimChanged();
+    refreshShown();
+}
+
+// All the vocal grids come from one listening, so changing which is shown is only a matter of picking again.
+void Studio::refreshShown() {
+    const auto base = analysis(analysisMode_).grid;
+    const auto shown = displayed(base);
+    if (!base || analysing_ || shown == spectrogram_) return;
+    spectrogram_ = shown;
+    emit spectrogramChanged();
+}
+
+std::shared_ptr<const Spectrogram> Studio::displayed(const std::shared_ptr<const Spectrogram>& grid) const {
+    if (!vocalMode_ || !grid || !grid->vocal) return grid;
+    const auto& voice = grid->vocalFor(vocalVoice_);
+    if (vocalStart_ < 0 && vocalEnd_ < 0) return voice;
+    auto* self = const_cast<Studio*>(this);
+    if (self->trimSource_ == voice && self->trimmedStart_ == vocalStart_ && self->trimmedEnd_ == vocalEnd_)
+        return self->trimmed_;
+
+    // Rows outside the singing are cleared; ribbons are cut to it too. The copy keeps the keys and range of the original.
+    auto copy = std::make_shared<Spectrogram>(*voice);
+    copy->vocal = copy->vocalLow = copy->vocalHigh = nullptr;
+    const auto rowOf = [&](double seconds) { return std::size_t(std::max(0.0, seconds) / copy->hop); };
+    const auto from = vocalStart_ < 0 ? std::size_t(0) : std::min(copy->rows, rowOf(vocalStart_));
+    const auto to = vocalEnd_ < 0 ? copy->rows : std::min(copy->rows, rowOf(vocalEnd_));
+    const auto clear = [&](std::size_t a, std::size_t b) {
+        if (a >= b) return;
+        std::fill(copy->level.begin() + std::ptrdiff_t(a * spectrumKeys), copy->level.begin() + std::ptrdiff_t(b * spectrumKeys), 0);
+    };
+    clear(0, from);
+    clear(std::max(to, from), copy->rows);
+    // Ribbons are cut to the sung rows rather than dropped, so one crossing a marker keeps its sung part.
+    const auto keepTo = std::max(to, from);
+    std::vector<PitchContour> cut;
+    for (auto& c : copy->contours) {
+        const auto begin = std::size_t(c.startRow), end = begin + c.pitch.size();
+        const auto lo = std::max(begin, from), hi = std::min(end, keepTo);
+        if (lo >= hi) continue;
+        if (lo != begin || hi != end) {
+            PitchContour part;
+            part.startRow = std::uint32_t(lo);
+            part.pitch.assign(c.pitch.begin() + std::ptrdiff_t(lo - begin), c.pitch.begin() + std::ptrdiff_t(hi - begin));
+            if (!c.strength.empty())
+                part.strength.assign(c.strength.begin() + std::ptrdiff_t(lo - begin), c.strength.begin() + std::ptrdiff_t(hi - begin));
+            cut.push_back(std::move(part));
+        } else {
+            cut.push_back(std::move(c));
+        }
+    }
+    copy->contours = std::move(cut);
+    self->trimSource_ = voice;
+    self->trimmed_ = copy;
+    self->trimmedStart_ = vocalStart_;
+    self->trimmedEnd_ = vocalEnd_;
+    return copy;
+}
+
 void Studio::analyzeAsync() {
     dropSpectrogram();
     showAnalysis();
@@ -435,7 +536,7 @@ void Studio::showAnalysis() {
     cancelRetrack();
     if (!current_ || current_->kind == MediaKind::Midi || current_->pcm.empty()) return;
     const auto& made = analysis(analysisMode_);
-    spectrogram_ = made.grid;
+    spectrogram_ = displayed(made.grid);
     analysing_ = !made.grid;
     if (analysing_ && !made.cancel) startAnalysis(analysisMode_);
     emit spectrogramChanged();
@@ -479,7 +580,7 @@ void Studio::analysisFinished(StreamAnalysis mode, std::shared_ptr<const Spectro
     }
     if (mode != analysisMode_ || !analysing_) return;
     analysing_ = false;
-    spectrogram_ = made.grid;
+    spectrogram_ = displayed(made.grid);
     emit spectrogramChanged();
     if (!spectrogram_) return;
     if (made.generation != hintsGeneration_ || made.newTracker != newTracker_) retrackAsync();
