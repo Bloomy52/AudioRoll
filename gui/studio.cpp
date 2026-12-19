@@ -45,6 +45,13 @@ QString midiOverrideKey(const std::filesystem::path& midi) {
     return QStringLiteral("StreamStage/analysisOverMidi/") + QString::fromLatin1(hash.toHex());
 }
 
+// Each file keeps its own sung range, so moving between songs (or restarting) does not lose it.
+QString vocalTrimKey(const std::filesystem::path& file) {
+    if (file.empty()) return {};
+    const auto hash = QCryptographicHash::hash(QString::fromStdString(toUtf8(file)).toUtf8(), QCryptographicHash::Sha1);
+    return QStringLiteral("StreamStage/vocalTrim/") + QString::fromLatin1(hash.toHex());
+}
+
 QByteArray readAll(const QString& path) {
     QFile file(path);
     return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
@@ -453,6 +460,7 @@ void Studio::setVocalStart(double seconds) {
     const auto value = seconds < 0 ? -1.0 : seconds;
     if (value == vocalStart_) return;
     vocalStart_ = value;
+    saveVocalTrim();
     emit vocalTrimChanged();
     refreshShown();
 }
@@ -461,6 +469,7 @@ void Studio::setVocalEnd(double seconds) {
     const auto value = seconds < 0 ? -1.0 : seconds;
     if (value == vocalEnd_) return;
     vocalEnd_ = value;
+    saveVocalTrim();
     emit vocalTrimChanged();
     refreshShown();
 }
@@ -468,8 +477,32 @@ void Studio::setVocalEnd(double seconds) {
 void Studio::clearVocalTrim() {
     if (vocalStart_ < 0 && vocalEnd_ < 0) return;
     vocalStart_ = vocalEnd_ = -1;
+    saveVocalTrim();
     emit vocalTrimChanged();
     refreshShown();
+}
+
+void Studio::saveVocalTrim() const {
+    if (!current_) return;
+    const auto key = vocalTrimKey(current_->filePath);
+    if (key.isEmpty()) return;
+    if (vocalStart_ < 0 && vocalEnd_ < 0) QSettings().remove(key);
+    else QSettings().setValue(key, QList<QVariant>{vocalStart_, vocalEnd_});
+}
+
+void Studio::restoreVocalTrim() {
+    vocalStart_ = vocalEnd_ = -1;
+    const auto key = current_ ? vocalTrimKey(current_->filePath) : QString();
+    if (!key.isEmpty()) {
+        const auto saved = QSettings().value(key).toList();
+        if (saved.size() == 2) {
+            vocalStart_ = saved[0].toDouble();
+            vocalEnd_ = saved[1].toDouble();
+        }
+    }
+    trimSource_.reset();
+    trimmed_.reset();
+    emit vocalTrimChanged();
 }
 
 // All the vocal grids come from one listening, so changing which is shown is only a matter of picking again.
@@ -789,6 +822,7 @@ void Studio::finishLoad(const LoadOutcome& outcome, std::uint64_t token, bool sw
         return;
     }
     current_ = outcome.sound;
+    restoreVocalTrim();
     spatialOriginalMix_ = true; // Every newly opened stream starts as its original mix.
     spatialSources_ = buildSpatialSources(*current_, spatialSettings_.preset, spatialOriginalMix());
     emit spatialSourcesChanged();
