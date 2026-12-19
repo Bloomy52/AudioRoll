@@ -76,7 +76,9 @@ std::vector<NoteEvent> decodeNotes(const float* frames, const float* onsets, std
 
 // Reduces a [rows x keys] note activation matrix, in place, to the single most plausible melody line: at most one
 // key per row, held through vibrato and short dropouts. `onset` is the matching onset matrix (same shape).
-void trackMelody(float* prob, const float* onset, std::size_t rows, std::size_t keys);
+// `lowestVoice` is the MIDI note from which the singer's range counts in full; below it the register fades out as
+// accompaniment (G3 suits a typical lead; lower it for bass and baritone voices, raise it for high ones).
+void trackMelody(float* prob, const float* onset, std::size_t rows, std::size_t keys, float lowestVoice = 55.0f);
 
 // Extract smooth fractional-MIDI pitch contours along active grid runs from a [nFrames x 264] contour matrix.
 std::vector<PitchContour> extractContours(const float* contours, std::size_t nFrames,

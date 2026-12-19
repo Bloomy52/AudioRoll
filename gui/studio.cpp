@@ -97,6 +97,7 @@ Studio::Studio(QObject* parent) : QObject(parent), filter_() {
     }
     newTracker_ = QSettings().value("StreamStage/newTracker", false).toBool();
     vocalMode_ = QSettings().value("StreamStage/vocalMode", false).toBool();
+    vocalVoice_ = std::clamp(QSettings().value("StreamStage/vocalVoice", 1).toInt(), 0, 2);
     autoVolume_ = QSettings().value("Playback/autoVolume", true).toBool();
     {
         const QSettings settings;
@@ -233,6 +234,10 @@ void Studio::setBusy(int delta, const QString& text) {
 }
 
 void Studio::clearCurrent() {
+    vocalStart_ = vocalEnd_ = -1;
+    trimSource_.reset();
+    trimmed_.reset();
+    emit vocalTrimChanged();
     teardownAudio();
     dropSpectrogram();
     current_.reset();
@@ -432,7 +437,43 @@ void Studio::setVocalMode(bool on) {
     vocalMode_ = on;
     QSettings().setValue("StreamStage/vocalMode", on);
     emit vocalModeChanged();
-    // Both grids come from one listening, so switching is only a matter of which one the roll shows.
+    refreshShown();
+}
+
+void Studio::setVocalVoice(int voice) {
+    voice = std::clamp(voice, 0, 2);
+    if (voice == vocalVoice_) return;
+    vocalVoice_ = voice;
+    QSettings().setValue("StreamStage/vocalVoice", voice);
+    emit vocalModeChanged();
+    refreshShown();
+}
+
+void Studio::setVocalStart(double seconds) {
+    const auto value = seconds < 0 ? -1.0 : seconds;
+    if (value == vocalStart_) return;
+    vocalStart_ = value;
+    emit vocalTrimChanged();
+    refreshShown();
+}
+
+void Studio::setVocalEnd(double seconds) {
+    const auto value = seconds < 0 ? -1.0 : seconds;
+    if (value == vocalEnd_) return;
+    vocalEnd_ = value;
+    emit vocalTrimChanged();
+    refreshShown();
+}
+
+void Studio::clearVocalTrim() {
+    if (vocalStart_ < 0 && vocalEnd_ < 0) return;
+    vocalStart_ = vocalEnd_ = -1;
+    emit vocalTrimChanged();
+    refreshShown();
+}
+
+// All the vocal grids come from one listening, so changing which is shown is only a matter of picking again.
+void Studio::refreshShown() {
     const auto base = analysis(analysisMode_).grid;
     const auto shown = displayed(base);
     if (!base || analysing_ || shown == spectrogram_) return;
@@ -441,7 +482,34 @@ void Studio::setVocalMode(bool on) {
 }
 
 std::shared_ptr<const Spectrogram> Studio::displayed(const std::shared_ptr<const Spectrogram>& grid) const {
-    return vocalMode_ && grid && grid->vocal ? grid->vocal : grid;
+    if (!vocalMode_ || !grid || !grid->vocal) return grid;
+    const auto& voice = grid->vocalFor(vocalVoice_);
+    if (vocalStart_ < 0 && vocalEnd_ < 0) return voice;
+    auto* self = const_cast<Studio*>(this);
+    if (self->trimSource_ == voice && self->trimmedStart_ == vocalStart_ && self->trimmedEnd_ == vocalEnd_)
+        return self->trimmed_;
+
+    // Rows outside the singing are cleared; ribbons are cut to it too. The copy keeps the keys and range of the original.
+    auto copy = std::make_shared<Spectrogram>(*voice);
+    copy->vocal = copy->vocalLow = copy->vocalHigh = nullptr;
+    const auto rowOf = [&](double seconds) { return std::size_t(std::max(0.0, seconds) / copy->hop); };
+    const auto from = vocalStart_ < 0 ? std::size_t(0) : std::min(copy->rows, rowOf(vocalStart_));
+    const auto to = vocalEnd_ < 0 ? copy->rows : std::min(copy->rows, rowOf(vocalEnd_));
+    const auto clear = [&](std::size_t a, std::size_t b) {
+        if (a >= b) return;
+        std::fill(copy->level.begin() + std::ptrdiff_t(a * spectrumKeys), copy->level.begin() + std::ptrdiff_t(b * spectrumKeys), 0);
+    };
+    clear(0, from);
+    clear(std::max(to, from), copy->rows);
+    std::erase_if(copy->contours, [&](const PitchContour& c) {
+        const auto end = std::size_t(c.startRow) + c.pitch.size();
+        return std::size_t(c.startRow) < from || end > std::max(to, from);
+    });
+    self->trimSource_ = voice;
+    self->trimmed_ = copy;
+    self->trimmedStart_ = vocalStart_;
+    self->trimmedEnd_ = vocalEnd_;
+    return copy;
 }
 
 void Studio::analyzeAsync() {

@@ -211,6 +211,19 @@ int main() {
             ok &= check(litKeys(prob, 100) == std::vector<std::size_t>{a4}, "trackMelody prefers the voice's range over a louder bass");
         }
 
+        // A low lead voice keeps the notes a typical one gives up as accompaniment.
+        {
+            const std::size_t d3 = std::size_t(43 - spectrumFirstKey);
+            std::vector<float> prob(rows * keys, 0.0f), onset(rows * keys, 0.0f);
+            for (std::size_t r = 20; r < 180; ++r) prob[r * keys + d3] = 0.9f;
+            onset[20 * keys + d3] = 0.9f;
+            auto typical = prob;
+            bp::detail::trackMelody(typical.data(), onset.data(), rows, keys);
+            bp::detail::trackMelody(prob.data(), onset.data(), rows, keys, 48.0f);
+            ok &= check(litKeys(typical, 100).empty(), "trackMelody gives up a G2 for a typical voice");
+            ok &= check(litKeys(prob, 100) == std::vector<std::size_t>{d3}, "trackMelody keeps a G2 for a low voice");
+        }
+
         // A dead-steady note held for seconds is an instrument, not the singer; the same length with wobble stays.
         {
             const std::size_t longRows = 400;

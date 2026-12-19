@@ -371,7 +371,7 @@ std::vector<NoteEvent> decodeNotes(const float* frames, const float* onsets, std
     return events;
 }
 
-void trackMelody(float* prob, const float* onset, std::size_t rows, std::size_t keys) {
+void trackMelody(float* prob, const float* onset, std::size_t rows, std::size_t keys, float lowestVoice) {
     if (!prob || !onset || rows == 0 || keys == 0) return;
 
     // Viterbi over "silent" or "sounding key k" per row. Staying on a key is free, so vibrato that makes the model
@@ -390,10 +390,11 @@ void trackMelody(float* prob, const float* onset, std::size_t rows, std::size_t 
     // are the strongest thing going, so activations are weighed by register before they compete: full weight across
     // the singing range (E3 to C6), fading to nothing toward the bass (below about G2) and softly toward the top
     // (above C6). A bass note therefore only wins when nothing sounds in the voice's range, and then only barely.
-    constexpr float voiceLow = 55.0f;      // MIDI note (G3): full weight from here...
-    constexpr float voiceFloor = 43.0f;    // ...fading (squared, so G2-E3 accompaniment cannot outbid silence)...
+    const float shift = lowestVoice - 55.0f; // The whole low fade moves with the voice.
+    const float voiceLow = lowestVoice;    // MIDI note (G3 by default): full weight from here...
+    const float voiceFloor = 43.0f + shift;    // ...fading (squared, so G2-E3 accompaniment cannot outbid silence)...
     constexpr float bassWeight = 0.10f;    // ...from this weight at G2...
-    constexpr float bassGone = 38.0f;      // ...and to nothing here (D2).
+    const float bassGone = 38.0f + shift;  // ...and to nothing here (D2).
     constexpr float voiceHigh = 81.0f;     // Full weight up to A5 (bells and celesta live above)...
     constexpr float highEdge = 91.0f;      // ...fading to highWeight here...
     constexpr float highWeight = 0.55f;
@@ -749,17 +750,33 @@ Spectrogram analyze(const std::vector<std::int16_t>& stereo, unsigned rate,
 
     auto standard = build(probMat);
     if (!standard) return {};
-    // The melody line is traced from the same activations in place, so the second grid costs no extra copy.
-    detail::trackMelody(probMat.data(), onsetMat.data(), standard->rows, spectrumKeys);
-    if (cancel && cancel->load()) return {};
-    auto vocal = build(probMat);
-    if (!vocal) return {};
+    // The melody line is traced from the same activations three times, for a typical, a low and a high lead voice.
+    // Each trace works on its own copy (a few MB) so none depends on another's result.
+    constexpr float voices[3] = {55.0f, 48.0f, 58.0f}; // Standard (G3), low (C3), high (A#3): lowest voiced note.
+    std::optional<Spectrogram> traced[3];
+    for (int v = 0; v < 3; ++v) {
+        std::vector<float> line = v == 2 ? std::move(probMat) : probMat;
+        detail::trackMelody(line.data(), onsetMat.data(), standard->rows, spectrumKeys, voices[v]);
+        if (cancel && cancel->load()) return {};
+        traced[v] = build(line);
+        if (!traced[v]) return {};
+    }
 
-    // One keyboard for both, so switching between them never moves the keys.
-    const int first = std::min(standard->firstKey, vocal->firstKey), last = std::max(standard->lastKey, vocal->lastKey);
-    standard->firstKey = vocal->firstKey = first;
-    standard->lastKey = vocal->lastKey = last;
-    standard->vocal = std::make_shared<const Spectrogram>(std::move(*vocal));
+    // One keyboard for all of them, so switching between them never moves the keys.
+    int first = standard->firstKey, last = standard->lastKey;
+    for (const auto& t : traced) {
+        first = std::min(first, t->firstKey);
+        last = std::max(last, t->lastKey);
+    }
+    standard->firstKey = first;
+    standard->lastKey = last;
+    for (auto& t : traced) {
+        t->firstKey = first;
+        t->lastKey = last;
+    }
+    standard->vocal = std::make_shared<const Spectrogram>(std::move(*traced[0]));
+    standard->vocalLow = std::make_shared<const Spectrogram>(std::move(*traced[1]));
+    standard->vocalHigh = std::make_shared<const Spectrogram>(std::move(*traced[2]));
     return std::move(*standard);
 }
 

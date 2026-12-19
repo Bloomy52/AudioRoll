@@ -211,7 +211,7 @@ void SpectrumRoll::gridChanged() {
     grid_ = studio_ ? studio_->spectrogram() : nullptr;
     // The standard and vocal grids of one listening trade places without moving the keys; those dissolve into each other.
     crossfade_ = previous && grid_ && !previous->empty() && !grid_->empty() &&
-                 (previous->vocal == grid_ || grid_->vocal == previous);
+                 previous->sameListening(*grid_);
     const auto sound = studio_ && studio_->currentId() >= 0
         ? QStringLiteral("%1/%2/%3").arg(studio_->currentScene()).arg(studio_->currentId()).arg(studio_->currentName())
         : QString();
