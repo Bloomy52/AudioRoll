@@ -13,6 +13,7 @@ I love watching a piano roll just as much as everybody else does. The way the no
 - **Audio, video, and MIDI:** open a single file, drag and drop, or browse a whole folder as a library.
 - **Falling piano roll:** notes fall to a keyboard during playback. Scroll to zoom, drag to scrub, and repeat a loop.
 - **Three ways to read audio:** Fast shows spectrum energy, Detailed estimates the notes being played, and AER (acoustic event reconstruction) follows partials through time and rebuilds the events behind them.
+- **Lead vocal mode:** a Basic Pitch vocal toggle traces one lead-vocal melody line instead of the full mix. Pick a typical, low, or high singer voice, mark the sung range with "Sung from / until here," and AudioRoll remembers both for that file.
 - **Exact notes when you have them:** open a MIDI file directly, or attach a MIDI sidecar to an audio file instead of estimating notes.
 - **Video export:** film the roll with its audio through FFmpeg, in MP4, MKV, or MOV, up to 3840 × 2160 and 120 fps.
 - **WAV export:** export stereo 16-bit WAV, preserving loop markers where they exist.
@@ -24,7 +25,7 @@ I love watching a piano roll just as much as everybody else does. The way the no
 
 AudioRoll is macOS-only for now. Windows support is coming soon.
 
-Requires macOS 12 or newer, `ffmpeg` and `ffprobe` are also required for video export and audio decoding. `ffmpeg` and `ffprobe` are not bundled with AudioRoll. You can install them with [Homebrew](https://www.brew.sh) with the following command:
+Requires macOS 15 or newer (Apple silicon). `ffmpeg` and `ffprobe` are also required for video export and audio decoding. `ffmpeg` and `ffprobe` are not bundled with AudioRoll. You can install them with [Homebrew](https://www.brew.sh) with the following command:
 
 ```bash
 brew install ffmpeg
@@ -62,7 +63,7 @@ cmake --build --preset package
 
 1. Open an audio, video, or MIDI file, or open a folder to browse it as a library.
 2. Pick a track.
-3. Choose how the roll is read: Fast, Detailed, AER, or a MIDI sidecar.
+3. Choose how the roll is read: Fast, Detailed, AER, the lead vocal toggle, or a MIDI sidecar.
 4. Play, seek, zoom, and loop.
 5. Export a video or WAV if you want a file out.
 
