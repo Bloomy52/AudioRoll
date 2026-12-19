@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <vector>
 
@@ -48,6 +49,9 @@ struct Spectrogram {
     // Detailed mode only: each cell's level as fitted, before note tracking, and its pitch evidence, kept so the notes
     // can be tracked again under new hints without listening to the stream again.
     std::vector<std::uint8_t> fitted, evidence;
+    // Basic Pitch only: the same listening traced as a single sung melody line, made alongside this grid so the
+    // two can be switched between at once. Shares this grid's key window.
+    std::shared_ptr<const Spectrogram> vocal;
     // A window onto the keys that hold the music, padded to whole octaves (C to B) of at least three.
     int firstKey = 36, lastKey = 95;
 

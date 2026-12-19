@@ -1,9 +1,11 @@
 #include "spectrumroll.hpp"
 
+#include <QElapsedTimer>
 #include <QImage>
 #include <QMatrix4x4>
 #include <QQuickWindow>
 #include <QSGGeometryNode>
+#include <QSGOpacityNode>
 #include <QSGTextureMaterial>
 #include <QSGTransformNode>
 #include <QSGVertexColorMaterial>
@@ -19,6 +21,8 @@ namespace {
 
 // Rows per tile. A tile holds one more row than it spans, so the picture is smooth across the seam to the next.
 constexpr int tileRows = 1024;
+// How long the roll takes to dissolve from one analysis of the same sound to another (standard to vocal and back).
+constexpr double crossfadeSeconds = 0.22;
 struct Rgb {
     float r, g, b;
 };
@@ -115,10 +119,16 @@ struct SpectrumRoll::Scene : QSGNode {
     QSGTransformNode* gridMove = new QSGTransformNode;
     QSGGeometryNode* grid = batchNode();
     QSGTransformNode* tileMove = new QSGTransformNode;
+    // The tiles the roll shows sit under `current`; while it dissolves into another analysis, the tiles of the one it
+    // is leaving sit under `outgoing`, beneath them.
+    QSGOpacityNode* outgoing = new QSGOpacityNode;
+    QSGOpacityNode* current = new QSGOpacityNode;
     QSGGeometryNode* contourNode = new QSGGeometryNode;
     QSGGeometryNode* fade = batchNode();
     QSGGeometryNode* keys = batchNode();
-    std::map<int, TileNode*> tiles;
+    std::map<int, TileNode*> tiles, leaving;
+    QElapsedTimer fadeClock;
+    bool fading = false;
     bool repeated = false; // Whether the guides were laid out with the loop's next passes after its end.
     Scene() {
         contourNode->setFlag(QSGNode::OwnsGeometry);
@@ -133,7 +143,9 @@ struct SpectrumRoll::Scene : QSGNode {
         appendChildNode(gridMove);
         gridMove->appendChildNode(grid);
         appendChildNode(tileMove);
-        tileMove->appendChildNode(contourNode);
+        tileMove->appendChildNode(outgoing);
+        tileMove->appendChildNode(current);
+        current->appendChildNode(contourNode);
         appendChildNode(fade);
         appendChildNode(keys);
     }
@@ -195,7 +207,11 @@ double SpectrumRoll::pacePlayback(double target, double paced, double blend) con
 
 // The analysis arriving (or going) leaves the roll's motion alone: a scrub in progress carries on.
 void SpectrumRoll::gridChanged() {
+    const auto previous = grid_;
     grid_ = studio_ ? studio_->spectrogram() : nullptr;
+    // The standard and vocal grids of one listening trade places without moving the keys; those dissolve into each other.
+    crossfade_ = previous && grid_ && !previous->empty() && !grid_->empty() &&
+                 (previous->vocal == grid_ || grid_->vocal == previous);
     const auto sound = studio_ && studio_->currentId() >= 0
         ? QStringLiteral("%1/%2/%3").arg(studio_->currentScene()).arg(studio_->currentId()).arg(studio_->currentName())
         : QString();
@@ -430,13 +446,49 @@ void SpectrumRoll::fillTile(TileNode& tile) const {
 
 void SpectrumRoll::syncTiles(Scene& scene) {
     const auto drop = [&](std::map<int, TileNode*>::iterator it) {
-        scene.tileMove->removeChildNode(it->second);
+        scene.current->removeChildNode(it->second);
         delete it->second;
         return scene.tiles.erase(it);
     };
+    const auto dropLeaving = [&] {
+        for (auto& [index, tile] : scene.leaving) {
+            scene.outgoing->removeChildNode(tile);
+            delete tile;
+        }
+        scene.leaving.clear();
+    };
     if (dirtyTiles_) {
-        while (!scene.tiles.empty()) drop(scene.tiles.begin());
+        dropLeaving();
+        if (crossfade_ && !scene.tiles.empty()) {
+            // The picture on screen stays up, fading out under the new analysis fading in.
+            for (auto& [index, tile] : scene.tiles) {
+                scene.current->removeChildNode(tile);
+                scene.outgoing->appendChildNode(tile);
+            }
+            scene.leaving = std::move(scene.tiles);
+            scene.tiles.clear();
+            scene.fading = true;
+            scene.fadeClock.start();
+        } else {
+            while (!scene.tiles.empty()) drop(scene.tiles.begin());
+            scene.fading = false;
+            scene.current->setOpacity(1);
+        }
+        crossfade_ = false;
         dirtyTiles_ = false;
+    }
+    if (scene.fading) {
+        const auto t = std::clamp(double(scene.fadeClock.nsecsElapsed()) * 1e-9 / crossfadeSeconds, 0.0, 1.0);
+        const auto eased = t * t * (3 - 2 * t);
+        scene.current->setOpacity(eased);
+        scene.outgoing->setOpacity(1 - eased);
+        if (t >= 1) {
+            dropLeaving();
+            scene.fading = false;
+            scene.current->setOpacity(1);
+        } else {
+            update();
+        }
     }
     if (!grid_ || grid_->empty()) {
         syncContours(scene, false, 0, 0, 0, 0); // an empty grid takes its ribbons away too
@@ -486,7 +538,7 @@ void SpectrumRoll::syncTiles(Scene& scene) {
             tile->texture.reset(window()->createTextureFromImage(paintTile(index)));
             tile->texture->setFiltering(QSGTexture::Linear);
             tile->material.setTexture(tile->texture.get());
-            scene.tileMove->appendChildNode(tile);
+            scene.current->appendChildNode(tile);
         }
         if (tile->slices != slices) {
             tile->slices = std::move(slices);
@@ -497,10 +549,10 @@ void SpectrumRoll::syncTiles(Scene& scene) {
 }
 
 void SpectrumRoll::syncContours(Scene& scene, bool wraps, double loopStart, double loopEnd, double lastRow, double to) {
-    // Keep contourNode drawn after every tile inside scene.tileMove.
-    if (scene.tileMove->lastChild() != scene.contourNode) {
-        scene.tileMove->removeChildNode(scene.contourNode);
-        scene.tileMove->appendChildNode(scene.contourNode);
+    // Keep contourNode drawn after every tile inside scene.current.
+    if (scene.current->lastChild() != scene.contourNode) {
+        scene.current->removeChildNode(scene.contourNode);
+        scene.current->appendChildNode(scene.contourNode);
     }
 
     auto clear = [&] {
@@ -657,6 +709,7 @@ QSGNode* SpectrumRoll::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) {
         buildStatic(*scene);
         if (grid_) {
             for (auto& [index, tile] : scene->tiles) fillTile(*tile);
+            for (auto& [index, tile] : scene->leaving) fillTile(*tile);
         }
         dirtyStatic_ = false;
         dirtyContours_ = true;

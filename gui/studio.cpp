@@ -96,6 +96,7 @@ Studio::Studio(QObject* parent) : QObject(parent), filter_() {
         if (analysisMode_ == StreamAnalysis::BasicPitch && !basicPitchAvailable()) analysisMode_ = StreamAnalysis::Detailed;
     }
     newTracker_ = QSettings().value("StreamStage/newTracker", false).toBool();
+    vocalMode_ = QSettings().value("StreamStage/vocalMode", false).toBool();
     autoVolume_ = QSettings().value("Playback/autoVolume", true).toBool();
     {
         const QSettings settings;
@@ -426,6 +427,23 @@ void Studio::setNewTracker(bool on) {
     if (spectrogram_ && !analysing_) retrackAsync();
 }
 
+void Studio::setVocalMode(bool on) {
+    if (on == vocalMode_) return;
+    vocalMode_ = on;
+    QSettings().setValue("StreamStage/vocalMode", on);
+    emit vocalModeChanged();
+    // Both grids come from one listening, so switching is only a matter of which one the roll shows.
+    const auto base = analysis(analysisMode_).grid;
+    const auto shown = displayed(base);
+    if (!base || analysing_ || shown == spectrogram_) return;
+    spectrogram_ = shown;
+    emit spectrogramChanged();
+}
+
+std::shared_ptr<const Spectrogram> Studio::displayed(const std::shared_ptr<const Spectrogram>& grid) const {
+    return vocalMode_ && grid && grid->vocal ? grid->vocal : grid;
+}
+
 void Studio::analyzeAsync() {
     dropSpectrogram();
     showAnalysis();
@@ -435,7 +453,7 @@ void Studio::showAnalysis() {
     cancelRetrack();
     if (!current_ || current_->kind == MediaKind::Midi || current_->pcm.empty()) return;
     const auto& made = analysis(analysisMode_);
-    spectrogram_ = made.grid;
+    spectrogram_ = displayed(made.grid);
     analysing_ = !made.grid;
     if (analysing_ && !made.cancel) startAnalysis(analysisMode_);
     emit spectrogramChanged();
@@ -479,7 +497,7 @@ void Studio::analysisFinished(StreamAnalysis mode, std::shared_ptr<const Spectro
     }
     if (mode != analysisMode_ || !analysing_) return;
     analysing_ = false;
-    spectrogram_ = made.grid;
+    spectrogram_ = displayed(made.grid);
     emit spectrogramChanged();
     if (!spectrogram_) return;
     if (made.generation != hintsGeneration_ || made.newTracker != newTracker_) retrackAsync();

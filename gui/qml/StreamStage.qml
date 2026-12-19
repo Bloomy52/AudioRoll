@@ -71,6 +71,13 @@ ColumnLayout {
                 tip: qsTr("Overlay continuous pitch ribbons for vibrato, slides, and pitch bends detected by Basic Pitch.")
             }
             ToggleButton {
+                visible: !root.studio.usingMidi && root.studio.analysisMode === 3
+                text: qsTr("Vocal")
+                on: root.studio.vocalMode
+                onClicked: root.studio.vocalMode = !root.studio.vocalMode
+                tip: qsTr("Follow a single sung melody line: vibrato and consonant dips stay one note and harmonic ghosts are dropped. Turn off for chords and full mixes.")
+            }
+            ToggleButton {
                 visible: !root.studio.usingMidi && root.studio.analysisMode === 1
                 text: qsTr("New tracker")
                 on: root.studio.newTracker

@@ -52,6 +52,8 @@ bool available();
 
 // Interleaved stereo PCM in. Runs on CoreML with no external runtime dependencies.
 // Returns an empty grid on cancellation or when the model is unavailable.
+// The grid also carries `vocal`: the same listening traced as one melody line (a singing voice), which merges vibrato
+// and consonant dropouts into whole notes and drops harmonic ghosts, as dense polyphonic music would not want.
 Spectrogram analyze(const std::vector<std::int16_t>& stereo, unsigned rate,
                     const std::atomic<bool>* cancel = nullptr,
                     std::optional<SampleLoop> loop = std::nullopt);
@@ -71,6 +73,10 @@ double frameToSeconds(std::size_t frame);
 // Faithful port of Spotify basic_pitch.note_creation.output_to_notes_polyphonic.
 std::vector<NoteEvent> decodeNotes(const float* frames, const float* onsets, std::size_t nFrames,
                                    const DecodeOptions& options = {});
+
+// Reduces a [rows x keys] note activation matrix, in place, to the single most plausible melody line: at most one
+// key per row, held through vibrato and short dropouts. `onset` is the matching onset matrix (same shape).
+void trackMelody(float* prob, const float* onset, std::size_t rows, std::size_t keys);
 
 // Extract smooth fractional-MIDI pitch contours along active grid runs from a [nFrames x 264] contour matrix.
 std::vector<PitchContour> extractContours(const float* contours, std::size_t nFrames,

@@ -69,6 +69,7 @@ class Studio : public QObject {
     Q_PROPERTY(int analysisMode READ analysisMode WRITE setAnalysisMode NOTIFY analysisModeChanged)
     // Prototype: detailed notes tracked by the hidden Markov tracker instead of the rules. Saved; re-tracks in place.
     Q_PROPERTY(bool newTracker READ newTracker WRITE setNewTracker NOTIFY newTrackerChanged)
+    Q_PROPERTY(bool vocalMode READ vocalMode WRITE setVocalMode NOTIFY vocalModeChanged)
     // Where an audio file's roll comes from: an analysisMode, or 4 for its MIDI sidecar.
     Q_PROPERTY(int rollSource READ rollSource WRITE setRollSource NOTIFY rollSourceChanged)
     Q_PROPERTY(bool hasMidi READ hasMidi NOTIFY rollSourceChanged)
@@ -150,6 +151,9 @@ public:
     int analysisMode() const { return int(analysisMode_); }
     void setAnalysisMode(int mode);
     bool newTracker() const { return newTracker_; }
+    bool vocalMode() const { return vocalMode_; }
+    void setVocalMode(bool on);
+    std::shared_ptr<const Spectrogram> displayed(const std::shared_ptr<const Spectrogram>& grid) const;
     void setNewTracker(bool on);
     std::shared_ptr<const Spectrogram> spectrogram() const { return spectrogram_; }
 
@@ -270,6 +274,7 @@ signals:
     void spectrogramChanged();
     void analysisModeChanged();
     void newTrackerChanged();
+    void vocalModeChanged();
     void rollSourceChanged();
     void videoChanged();
     void spatialChanged();
@@ -357,6 +362,7 @@ private:
     std::shared_ptr<std::atomic<bool>> cancelRetrack_;
     StreamAnalysis analysisMode_ = StreamAnalysis::Detailed;
     bool newTracker_ = false;
+    bool vocalMode_ = false; // Basic Pitch traces one sung melody line.
     NoteTracker tracker() const { return newTracker_ ? NoteTracker::Hmm : NoteTracker::Rules; }
     QString currentName_, currentSet_, exportFolder_;
     int pending_ = -1;

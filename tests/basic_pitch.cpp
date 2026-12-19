@@ -153,6 +153,100 @@ int main() {
         }
     }
 
+    // 3c. Melody tracking for vocal mode (pure C++, no model needed).
+    {
+        constexpr std::size_t rows = 200, keys = std::size_t(audioroll::spectrumKeys);
+        const std::size_t a4 = std::size_t(69 - spectrumFirstKey);
+        const std::size_t c5 = std::size_t(72 - spectrumFirstKey);
+        const auto litKeys = [&](const std::vector<float>& p, std::size_t row) {
+            std::vector<std::size_t> out;
+            for (std::size_t k = 0; k < keys; ++k)
+                if (p[row * keys + k] > 0.0f) out.push_back(k);
+            return out;
+        };
+
+        // Vibrato flicker between A4 and its neighbours, with an octave ghost: one steady A4 comes out.
+        {
+            std::vector<float> prob(rows * keys, 0.0f), onset(rows * keys, 0.0f);
+            for (std::size_t r = 20; r < 180; ++r) {
+                const std::size_t wobble = a4 + ((r / 3) % 3 == 0 ? 1 : 0); // flips every few rows
+                prob[r * keys + wobble] = 0.6f;
+                prob[r * keys + (a4 == wobble ? a4 - 1 : a4)] = 0.55f;
+                prob[r * keys + a4 + 12] = 0.4f; // octave ghost
+            }
+            onset[20 * keys + a4] = 0.9f;
+            bp::detail::trackMelody(prob.data(), onset.data(), rows, keys);
+            bool steady = true;
+            for (std::size_t r = 22; r < 178; ++r) {
+                const auto lit = litKeys(prob, r);
+                steady &= lit.size() == 1 && lit.front() == a4;
+            }
+            ok &= check(steady, "trackMelody holds vibrato flicker as one note and drops the octave ghost");
+            ok &= check(litKeys(prob, 5).empty() && litKeys(prob, 190).empty(), "trackMelody keeps silence silent");
+        }
+
+        // A consonant dropout of ~40 ms inside one pitch is bridged; a real pitch change with an onset is not.
+        {
+            std::vector<float> prob(rows * keys, 0.0f), onset(rows * keys, 0.0f);
+            for (std::size_t r = 10; r < 90; ++r) prob[r * keys + a4] = (r >= 48 && r < 52) ? 0.1f : 0.7f;
+            for (std::size_t r = 90; r < 170; ++r) prob[r * keys + c5] = 0.7f;
+            onset[10 * keys + a4] = 0.9f;
+            onset[90 * keys + c5] = 0.9f;
+            bp::detail::trackMelody(prob.data(), onset.data(), rows, keys);
+            ok &= check(litKeys(prob, 50) == std::vector<std::size_t>{a4}, "trackMelody bridges a short consonant dropout");
+            ok &= check(litKeys(prob, 60) == std::vector<std::size_t>{a4} && litKeys(prob, 120) == std::vector<std::size_t>{c5},
+                        "trackMelody follows a real pitch change");
+        }
+
+        // A band's bass line is stronger than the singer but is not the melody; with nothing in the voice's range the
+        // bass is dropped, and a mid-range note held under it wins even when quieter.
+        {
+            const std::size_t c2 = std::size_t(36 - spectrumFirstKey);
+            std::vector<float> prob(rows * keys, 0.0f), onset(rows * keys, 0.0f);
+            for (std::size_t r = 10; r < 190; ++r) prob[r * keys + c2] = 0.8f;
+            for (std::size_t r = 60; r < 140; ++r) prob[r * keys + a4] = 0.55f;
+            onset[60 * keys + a4] = 0.8f;
+            bp::detail::trackMelody(prob.data(), onset.data(), rows, keys);
+            ok &= check(litKeys(prob, 30).empty() && litKeys(prob, 170).empty(), "trackMelody leaves a lone bass line out");
+            ok &= check(litKeys(prob, 100) == std::vector<std::size_t>{a4}, "trackMelody prefers the voice's range over a louder bass");
+        }
+
+        // A dead-steady note held for seconds is an instrument, not the singer; the same length with wobble stays.
+        {
+            const std::size_t longRows = 400;
+            std::vector<float> prob(longRows * keys, 0.0f), onset(longRows * keys, 0.0f);
+            for (std::size_t r = 0; r < longRows; ++r) prob[r * keys + a4] = 0.7f;
+            bp::detail::trackMelody(prob.data(), onset.data(), longRows, keys);
+            ok &= check(litKeys(prob, 200).empty(), "trackMelody gates a long perfectly steady note");
+
+            std::fill(prob.begin(), prob.end(), 0.0f);
+            for (std::size_t r = 0; r < longRows; ++r) {
+                prob[r * keys + a4] = 0.7f;
+                prob[r * keys + a4 + ((r / 5) % 2 ? 1 : -1)] = 0.3f;
+            }
+            bp::detail::trackMelody(prob.data(), onset.data(), longRows, keys);
+            ok &= check(litKeys(prob, 200) == std::vector<std::size_t>{a4}, "trackMelody keeps a long wobbling note");
+        }
+
+        // A quiet sung note is kept rather than lost to silence.
+        {
+            std::vector<float> prob(rows * keys, 0.0f), onset(rows * keys, 0.0f);
+            for (std::size_t r = 20; r < 120; ++r) prob[r * keys + a4] = 0.32f;
+            bp::detail::trackMelody(prob.data(), onset.data(), rows, keys);
+            ok &= check(litKeys(prob, 70) == std::vector<std::size_t>{a4}, "trackMelody keeps a quiet sustained note");
+        }
+
+        // Weak, noisy activation never turns into a melody.
+        {
+            std::vector<float> prob(rows * keys, 0.0f), onset(rows * keys, 0.0f);
+            for (std::size_t r = 0; r < rows; ++r) prob[r * keys + (r * 7) % keys] = 0.15f;
+            bp::detail::trackMelody(prob.data(), onset.data(), rows, keys);
+            bool none = true;
+            for (std::size_t r = 0; r < rows; ++r) none &= litKeys(prob, r).empty();
+            ok &= check(none, "trackMelody ignores weak scattered activation");
+        }
+    }
+
     // 4. End-to-end CoreML inference (macOS with bundled nmp.mlmodelc).
 #ifdef __APPLE__
     ok &= check(bp::available(), "CoreML Basic Pitch model loads on macOS");
@@ -199,6 +293,23 @@ int main() {
             std::cout << "A4 contour pitch span: " << lo << " .. " << hi << " (delta=" << (hi - lo) << " st)\n";
             ok &= check(lo < 68.85f && hi > 69.15f && (hi - lo) > 0.35f,
                         "CoreML contour centers on A4 and tracks vibrato motion");
+        }
+
+        {
+            const auto lead = analyzeSpectrogram(vocal, 44100, nullptr, StreamAnalysis::BasicPitch);
+            ok &= check(lead.vocal && !lead.vocal->empty(), "Basic Pitch carries a vocal grid beside the standard one");
+            if (!lead.vocal) return 1;
+            const auto& solo = *lead.vocal;
+            ok &= check(solo.firstKey == lead.firstKey && solo.lastKey == lead.lastKey && solo.rows == lead.rows,
+                        "vocal grid shares the standard grid's keyboard and length");
+            const double kept = drawnFraction(solo, 69, 0.25, 2.25);
+            std::cout << "vocal mode A4 drawn fraction: " << kept << " (standard " << drawnFraction(lead, 69, 0.25, 2.25) << ")\n";
+            ok &= check(kept > 0.85, "vocal mode keeps the sung A4 as one held note");
+            std::size_t extra = 0;
+            for (std::size_t r = 0; r < solo.rows; ++r)
+                for (int k = 0; k < audioroll::spectrumKeys; ++k)
+                    if (k + spectrumFirstKey != 69) extra += solo.level[r * audioroll::spectrumKeys + std::size_t(k)] > 0;
+            ok &= check(extra * 20 < solo.rows, "vocal mode leaves no ghosts around A4");
         }
 
         // Check stereo balance leans right (> 128).
