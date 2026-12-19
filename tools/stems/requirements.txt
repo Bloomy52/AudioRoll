@@ -1,0 +1,9 @@
+# Environment for tools/stems/convert_htdemucs.py. coremltools is tested with torch 2.7, and newer torch releases
+# have dropped what it traces with, so pin it.
+torch==2.7.*
+torchaudio==2.7.*
+demucs
+coremltools
+einops
+numpy<2.3
+soundfile

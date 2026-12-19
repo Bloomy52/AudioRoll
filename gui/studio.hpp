@@ -69,6 +69,11 @@ class Studio : public QObject {
     Q_PROPERTY(int analysisMode READ analysisMode WRITE setAnalysisMode NOTIFY analysisModeChanged)
     // Prototype: detailed notes tracked by the hidden Markov tracker instead of the rules. Saved; re-tracks in place.
     Q_PROPERTY(bool newTracker READ newTracker WRITE setNewTracker NOTIFY newTrackerChanged)
+    // Basic Pitch only, and only in builds made with AUDIOROLL_STEM_SEPARATION: listen to the track's isolated vocal stem
+    // instead of the whole mix. Saved. separationProgress is 0..1 while that stem is being made, otherwise -1.
+    Q_PROPERTY(bool stemSeparationAvailable READ stemSeparationAvailable CONSTANT)
+    Q_PROPERTY(bool separateVocals READ separateVocals WRITE setSeparateVocals NOTIFY separateVocalsChanged)
+    Q_PROPERTY(double separationProgress READ separationProgress NOTIFY separationProgressChanged)
     Q_PROPERTY(bool vocalMode READ vocalMode WRITE setVocalMode NOTIFY vocalModeChanged)
     // Vocal mode only. Which singer the melody line is traced for: 0 low, 1 typical, 2 high. Saved for each file.
     Q_PROPERTY(int vocalVoice READ vocalVoice WRITE setVocalVoice NOTIFY vocalModeChanged)
@@ -157,6 +162,10 @@ public:
     int analysisMode() const { return int(analysisMode_); }
     void setAnalysisMode(int mode);
     bool newTracker() const { return newTracker_; }
+    bool stemSeparationAvailable() const;
+    bool separateVocals() const { return separateVocals_; }
+    void setSeparateVocals(bool on);
+    double separationProgress() const { return separationProgress_; }
     bool vocalMode() const { return vocalMode_; }
     void setVocalMode(bool on);
     int vocalVoice() const { return vocalVoice_; }
@@ -288,6 +297,8 @@ signals:
     void analysisModeChanged();
     void newTrackerChanged();
     void vocalModeChanged();
+    void separateVocalsChanged();
+    void separationProgressChanged();
     void vocalTrimChanged();
     void rollSourceChanged();
     void videoChanged();
@@ -376,6 +387,9 @@ private:
     std::shared_ptr<std::atomic<bool>> cancelRetrack_;
     StreamAnalysis analysisMode_ = StreamAnalysis::Detailed;
     bool newTracker_ = false;
+    bool separateVocals_ = false;
+    double separationProgress_ = -1;
+    void setSeparationProgress(double progress);
     bool vocalMode_ = false; // Basic Pitch traces one sung melody line.
     int vocalVoice_ = 1;
     double vocalStart_ = -1, vocalEnd_ = -1;

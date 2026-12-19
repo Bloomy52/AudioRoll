@@ -58,6 +58,8 @@ On macOS, the build leaves a runnable `AudioRoll.app` in `out/`. The `package` p
 cmake --build --preset package
 ```
 
+On Apple Silicon you can also build with optional vocal stem separation, which isolates the voice before Basic Pitch listens. It needs a large model you build yourself, so it is off by default and not part of the downloads: see [tools/stems/README.md](tools/stems/README.md).
+
 ## Usage
 
 1. Open an audio, video, or MIDI file, or open a folder to browse it as a library.
