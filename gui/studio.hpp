@@ -70,7 +70,7 @@ class Studio : public QObject {
     // Prototype: detailed notes tracked by the hidden Markov tracker instead of the rules. Saved; re-tracks in place.
     Q_PROPERTY(bool newTracker READ newTracker WRITE setNewTracker NOTIFY newTrackerChanged)
     Q_PROPERTY(bool vocalMode READ vocalMode WRITE setVocalMode NOTIFY vocalModeChanged)
-    // Vocal mode only. Which singer the melody line is traced for: 0 low, 1 typical, 2 high. Saved.
+    // Vocal mode only. Which singer the melody line is traced for: 0 low, 1 typical, 2 high. Saved for each file.
     Q_PROPERTY(int vocalVoice READ vocalVoice WRITE setVocalVoice NOTIFY vocalModeChanged)
     // Vocal mode only: where the singing is, in seconds (-1 for the start / end of the track). The roll shows no
     // melody line outside it, which silences instrumental intros, solos and outros. Kept per file.

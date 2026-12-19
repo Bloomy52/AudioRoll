@@ -52,6 +52,11 @@ QString vocalTrimKey(const std::filesystem::path& file) {
     return QStringLiteral("StreamStage/vocalTrim/") + QString::fromLatin1(hash.toHex());
 }
 
+QString vocalVoiceKey(const std::filesystem::path& file) {
+    const auto key = vocalTrimKey(file);
+    return key.isEmpty() ? key : QStringLiteral("StreamStage/vocalVoice/") + key.section('/', -1);
+}
+
 QByteArray readAll(const QString& path) {
     QFile file(path);
     return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
@@ -451,7 +456,13 @@ void Studio::setVocalVoice(int voice) {
     voice = std::clamp(voice, 0, 2);
     if (voice == vocalVoice_) return;
     vocalVoice_ = voice;
-    QSettings().setValue("StreamStage/vocalVoice", voice);
+    // The choice is this file's, and also what a file with none of its own starts with.
+    QSettings settings;
+    settings.setValue("StreamStage/vocalVoice", voice);
+    if (current_) {
+        const auto key = vocalVoiceKey(current_->filePath);
+        if (!key.isEmpty()) settings.setValue(key, voice);
+    }
     emit vocalModeChanged();
     refreshShown();
 }
@@ -492,6 +503,14 @@ void Studio::saveVocalTrim() const {
 
 void Studio::restoreVocalTrim() {
     vocalStart_ = vocalEnd_ = -1;
+    // A file keeps the voice picked for it; others use the last one chosen anywhere.
+    const auto voiceKey = current_ ? vocalVoiceKey(current_->filePath) : QString();
+    const auto fallback = std::clamp(QSettings().value("StreamStage/vocalVoice", 1).toInt(), 0, 2);
+    const auto voice = voiceKey.isEmpty() ? fallback : std::clamp(QSettings().value(voiceKey, fallback).toInt(), 0, 2);
+    if (voice != vocalVoice_) {
+        vocalVoice_ = voice;
+        emit vocalModeChanged();
+    }
     const auto key = current_ ? vocalTrimKey(current_->filePath) : QString();
     if (!key.isEmpty()) {
         const auto saved = QSettings().value(key).toList();
