@@ -13,7 +13,7 @@ I love watching a piano roll just as much as everybody else does. The way the no
 - **Audio, video, and MIDI:** open a single file, drag and drop, or browse a whole folder as a library.
 - **Falling piano roll:** notes fall to a keyboard during playback. Scroll to zoom, drag to scrub, and repeat a loop.
 - **Three ways to read audio:** Fast shows spectrum energy, Detailed estimates the notes being played, and AER (acoustic event reconstruction) follows partials through time and rebuilds the events behind them.
-- **Lead vocal mode:** a Basic Pitch vocal toggle traces one lead-vocal melody line instead of the full mix. Pick a typical, low, or high singer voice, mark the sung range with "Sung from / until here," and AudioRoll remembers both for that file.
+- **Lead vocal mode (build from source):** with Basic Pitch built in, a vocal toggle traces one lead-vocal melody line instead of the full mix. Pick a typical, low, or high singer voice, mark the sung range with "Sung from / until here," and AudioRoll remembers both for that file.
 - **Exact notes when you have them:** open a MIDI file directly, or attach a MIDI sidecar to an audio file instead of estimating notes.
 - **Video export:** film the roll with its audio through FFmpeg, in MP4, MKV, or MOV, up to 3840 × 2160 and 120 fps.
 - **WAV export:** export stereo 16-bit WAV, preserving loop markers where they exist.
@@ -58,6 +58,17 @@ On macOS, the build leaves a runnable `AudioRoll.app` in `out/`. The `package` p
 ```bash
 cmake --build --preset package
 ```
+
+#### Basic Pitch (optional, build from source only)
+
+The Basic Pitch analysis mode, including lead vocal mode, is not part of the downloads. To build it in on macOS, turn on the `AUDIOROLL_BASIC_PITCH` option:
+
+```bash
+cmake --preset default -DAUDIOROLL_BASIC_PITCH=ON
+cmake --build --preset app
+```
+
+Without the option, the Basic Pitch mode and vocal controls do not appear in the app.
 
 ## Usage
 
