@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(AudioRoll VERSION 1.2.0 LANGUAGES CXX)
+project(AudioRoll VERSION 1.3.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -33,10 +33,17 @@ target_include_directories(audioroll-core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src
 target_compile_features(audioroll-core PUBLIC cxx_std_20)
 target_link_libraries(audioroll-core PUBLIC Qt6::Core)
 
-if(APPLE)
+# Basic Pitch (CoreML note detection) is a build-from-source option. It is off by default, so the released builds do not
+# include it; see the README for how to turn it on.
+option(AUDIOROLL_BASIC_PITCH "Build the Basic Pitch note-detection mode (macOS only, CoreML)" OFF)
+if(AUDIOROLL_BASIC_PITCH)
+    if(NOT APPLE)
+        message(FATAL_ERROR "AUDIOROLL_BASIC_PITCH needs macOS: Basic Pitch runs on CoreML.")
+    endif()
     target_sources(audioroll-core PRIVATE src/basic_pitch_coreml.mm)
     set_source_files_properties(src/basic_pitch_coreml.mm PROPERTIES COMPILE_OPTIONS -fobjc-arc)
     target_link_libraries(audioroll-core PUBLIC "-framework CoreML" "-framework Foundation")
+    target_compile_definitions(audioroll-core PUBLIC AUDIOROLL_WITH_BASIC_PITCH)
 
     set(BASIC_PITCH_MODEL_SRC "${CMAKE_CURRENT_SOURCE_DIR}/src/models/basic_pitch/nmp.mlpackage")
     set(BASIC_PITCH_MODEL_COMPILED "${CMAKE_CURRENT_BINARY_DIR}/nmp.mlmodelc")
@@ -158,12 +165,14 @@ if(APPLE)
     target_sources(AudioRoll PRIVATE gui/mediakeys.mm gui/mediakeys.hpp)
     set_source_files_properties(gui/mediakeys.mm PROPERTIES COMPILE_OPTIONS -fobjc-arc)
     target_link_libraries(AudioRoll PRIVATE "-framework MediaPlayer")
-    add_custom_command(TARGET AudioRoll POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_BUNDLE_DIR:AudioRoll>/Contents/Resources"
-        COMMAND ${CMAKE_COMMAND} -E rm -rf "$<TARGET_BUNDLE_DIR:AudioRoll>/Contents/Resources/nmp.mlmodelc"
-        COMMAND ${CMAKE_COMMAND} -E copy_directory "${BASIC_PITCH_MODEL_COMPILED}" "$<TARGET_BUNDLE_DIR:AudioRoll>/Contents/Resources/nmp.mlmodelc"
-        COMMENT "Bundling Basic Pitch CoreML model into AudioRoll.app"
-        VERBATIM)
+    if(AUDIOROLL_BASIC_PITCH)
+        add_custom_command(TARGET AudioRoll POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_BUNDLE_DIR:AudioRoll>/Contents/Resources"
+            COMMAND ${CMAKE_COMMAND} -E rm -rf "$<TARGET_BUNDLE_DIR:AudioRoll>/Contents/Resources/nmp.mlmodelc"
+            COMMAND ${CMAKE_COMMAND} -E copy_directory "${BASIC_PITCH_MODEL_COMPILED}" "$<TARGET_BUNDLE_DIR:AudioRoll>/Contents/Resources/nmp.mlmodelc"
+            COMMENT "Bundling Basic Pitch CoreML model into AudioRoll.app"
+            VERBATIM)
+    endif()
 endif()
 
 audioroll_copy_to_out(AudioRoll)

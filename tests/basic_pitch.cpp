@@ -274,9 +274,9 @@ int main() {
         }
     }
 
-    // 4. End-to-end CoreML inference (macOS with bundled nmp.mlmodelc).
-#ifdef __APPLE__
-    ok &= check(bp::available(), "CoreML Basic Pitch model loads on macOS");
+    // 4. End-to-end CoreML inference (builds with AUDIOROLL_BASIC_PITCH and the bundled nmp.mlmodelc).
+#ifdef AUDIOROLL_WITH_BASIC_PITCH
+    ok &= check(bp::available(), "CoreML Basic Pitch model loads");
     if (bp::available()) {
         // Silence yields no drawn notes.
         const auto silent = analyzeSpectrogram(std::vector<std::int16_t>(44100 * 2, 0), 44100, nullptr,
