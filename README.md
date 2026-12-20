@@ -74,7 +74,7 @@ Without the option, the Basic Pitch mode and vocal controls do not appear in the
 
 1. Open an audio, video, or MIDI file, or open a folder to browse it as a library.
 2. Pick a track.
-3. Choose how the roll is read: Fast, Detailed, AER, the lead vocal toggle, or a MIDI sidecar.
+3. Choose how the roll is read: Fast, Detailed, AER, or a MIDI sidecar. (Built Basic Pitch in from source? The lead vocal toggle shows up here too.)
 4. Play, seek, zoom, and loop.
 5. Export a video or WAV if you want a file out.
 
