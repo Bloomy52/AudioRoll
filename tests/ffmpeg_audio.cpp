@@ -10,6 +10,7 @@
 #include <QTemporaryDir>
 
 #include <cmath>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -140,6 +141,62 @@ int main(int argc, char** argv) {
                         std::abs(double(loaded.midiPlan->notes[0].start) / loaded.rate - 0.1) < 0.01,
                     "loads companion MIDI sidecar with .roll midi offset");
         ok &= check(loaded.rollHints.rules.size() == 1, "loads companion .roll sidecar");
+
+        // 3b. Loop metadata that overshoots the audio, AIFF loops, and a LOOPSTART tag with no end.
+        {
+            // An smpl loop whose inclusive end is the frame count, one past the audio: clamped, not dropped.
+            auto wav = audioroll::encodePcmWav(48000, 2, samples, audioroll::SampleLoop{12000, 48000});
+            for (std::size_t i = 12; i + 8 <= wav.size(); ++i) {
+                if (!std::memcmp(wav.data() + i, "smpl", 4)) {
+                    const std::uint32_t endInclusive = 48000;
+                    std::memcpy(wav.data() + i + 8 + 36 + 12, &endInclusive, 4);
+                    break;
+                }
+            }
+            writeBytes(root / "overshoot.wav", wav);
+            const auto decoded = audioroll::decodeAudioWithFfmpeg(root / "overshoot.wav");
+            ok &= check(decoded.loop && decoded.loop->start == 12000 && decoded.loop->end == 48000,
+                        "clamps an smpl loop end past the audio to its end");
+            const auto parsed = audioroll::decodePcmWav(wav);
+            ok &= check(parsed.loop && parsed.loop->end == 48000, "decodePcmWav clamps an overshooting loop end");
+        }
+        {
+            // AIFF: big-endian PCM, markers 1 (frame 12000) and 2 (frame 36000), INST sustain loop forward.
+            std::vector<std::uint8_t> aiff;
+            const auto be16 = [&](unsigned v) { aiff.push_back(std::uint8_t(v >> 8)); aiff.push_back(std::uint8_t(v)); };
+            const auto be32 = [&](std::uint32_t v) { be16(v >> 16); be16(v & 0xffff); };
+            const auto tag = [&](const char* t) { aiff.insert(aiff.end(), t, t + 4); };
+            const std::uint32_t frames = 48000;
+            const std::uint32_t ssndSize = 8 + frames * 4;
+            tag("FORM"); be32(4 + (8 + 18) + (8 + 2 + 2 * 12) + (8 + 20) + (8 + ssndSize)); tag("AIFF");
+            tag("COMM"); be32(18); be16(2); be32(frames); be16(16);
+            for (const std::uint8_t b : {0x40, 0x0E, 0xBB, 0x80, 0, 0, 0, 0, 0, 0}) aiff.push_back(b); // 48000.0
+            tag("MARK"); be32(2 + 2 * 12); be16(2);
+            be16(1); be32(12000); aiff.push_back(4); tag("beg "); aiff.push_back(0);
+            be16(2); be32(36000); aiff.push_back(4); tag("end "); aiff.push_back(0);
+            tag("INST"); be32(20);
+            for (const std::uint8_t b : {60, 0, 0, 127, 1, 127}) aiff.push_back(b);
+            be16(0); be16(1); be16(1); be16(2); be16(0); be16(0); be16(0);
+            tag("SSND"); be32(ssndSize); be32(0); be32(0);
+            for (const auto s : samples) be16(std::uint16_t(s));
+            writeBytes(root / "loop.aif", aiff);
+            const auto decoded = audioroll::decodeAudioWithFfmpeg(root / "loop.aif");
+            ok &= check(decoded.frames == frames && decoded.loop && decoded.loop->start == 12000 &&
+                            decoded.loop->end == 36000,
+                        "reads an AIFF INST sustain loop from its MARK markers");
+        }
+        {
+            const auto flacPath = root / "startonly.flac";
+            QProcess mkFlac;
+            mkFlac.start(audioroll::findFfmpegExecutable(),
+                        {"-hide_banner", "-loglevel", "error", "-y", "-i", QString::fromStdString(audioroll::toUtf8(wavPath)),
+                         "-c:a", "flac", "-metadata", "LOOPSTART=12000", QString::fromStdString(audioroll::toUtf8(flacPath))});
+            if (mkFlac.waitForFinished(10000) && mkFlac.exitCode() == 0) {
+                const auto decoded = audioroll::decodeAudioWithFfmpeg(flacPath);
+                ok &= check(decoded.loop && decoded.loop->start == 12000 && decoded.loop->end == decoded.frames,
+                            "a LOOPSTART tag with no end loops to the end of the audio");
+            }
+        }
 
         // 4. Video extension recognition, multi-track video audio extraction, and silent-video error handling.
         ok &= check(audioroll::gui::isVideoExtension("clip.mp4") && audioroll::gui::isVideoExtension("clip.m4v") &&

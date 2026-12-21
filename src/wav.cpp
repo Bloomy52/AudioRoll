@@ -120,7 +120,10 @@ PcmWav decodeWav(std::size_t length, Read read) {
         if ((size & 1) && at < length) ++at;
     }
     if (!hasData) throw Error("invalid_wav", 0, "WAV has no data chunk");
-    if (result.loop && result.loop->end > result.pcm.size() / result.channels) result.loop.reset();
+    if (result.loop) {
+        result.loop = fitLoop(result.loop->start, std::uint64_t(result.loop->end),
+                              static_cast<std::uint32_t>(result.pcm.size() / result.channels));
+    }
     return result;
 }
 
@@ -171,15 +174,85 @@ std::optional<SampleLoop> readWavLoop(const std::filesystem::path& path, std::ui
             if (loops >= 1) {
                 const auto start = readLe32(header.data() + 36 + 8);
                 const auto endInclusive = readLe32(header.data() + 36 + 12);
-                const auto end = endInclusive + 1;
-                if (endInclusive >= start && start < end && end <= totalFrames) {
-                    return SampleLoop{start, end};
-                }
+                if (endInclusive >= start) return fitLoop(start, std::uint64_t(endInclusive) + 1, totalFrames);
             }
             return std::nullopt;
         }
         at = body + size;
         if ((size & 1) && at < length) ++at;
+    }
+    return std::nullopt;
+}
+
+namespace {
+
+unsigned readBe16(const std::uint8_t* bytes) {
+    return unsigned(bytes[0]) << 8 | unsigned(bytes[1]);
+}
+
+std::uint32_t readBe32(const std::uint8_t* bytes) {
+    return std::uint32_t(readBe16(bytes)) << 16 | std::uint32_t(readBe16(bytes + 2));
+}
+
+}
+
+std::optional<SampleLoop> readAiffLoop(const std::filesystem::path& path, std::uint32_t totalFrames) {
+    std::ifstream input(path, std::ios::binary);
+    if (!input) return std::nullopt;
+    input.seekg(0, std::ios::end);
+    const auto fileSize = input.tellg();
+    if (fileSize < 12) return std::nullopt;
+    input.seekg(0, std::ios::beg);
+    std::array<std::uint8_t, 12> form{};
+    if (!input.read(reinterpret_cast<char*>(form.data()), 12)) return std::nullopt;
+    if (std::memcmp(form.data(), "FORM", 4) ||
+        (std::memcmp(form.data() + 8, "AIFF", 4) && std::memcmp(form.data() + 8, "AIFC", 4))) {
+        return std::nullopt;
+    }
+    const auto length = static_cast<std::size_t>(fileSize);
+    constexpr std::size_t maxMarkBytes = 1 << 20;
+    std::vector<std::uint8_t> marks;
+    std::array<std::uint8_t, 20> inst{};
+    bool hasInst = false;
+    for (std::size_t at = 12; length - at >= 8;) {
+        std::array<std::uint8_t, 8> header{};
+        input.seekg(static_cast<std::streamoff>(at));
+        if (!input.read(reinterpret_cast<char*>(header.data()), 8)) return std::nullopt;
+        const auto size = readBe32(header.data() + 4);
+        const auto body = at + 8;
+        if (size > length - body) break;
+        if (!std::memcmp(header.data(), "MARK", 4) && size >= 2 && size <= maxMarkBytes) {
+            marks.resize(size);
+            if (!input.read(reinterpret_cast<char*>(marks.data()), size)) return std::nullopt;
+        } else if (!std::memcmp(header.data(), "INST", 4) && size >= inst.size()) {
+            if (!input.read(reinterpret_cast<char*>(inst.data()), inst.size())) return std::nullopt;
+            hasInst = true;
+        }
+        at = body + size;
+        if ((size & 1) && at < length) ++at;
+    }
+    if (!hasInst || marks.empty()) return std::nullopt;
+
+    // Marker id -> position. A position is the gap before that frame, so an end marker is an exclusive end.
+    const auto markerPosition = [&](unsigned id) -> std::optional<std::uint32_t> {
+        const auto count = readBe16(marks.data());
+        std::size_t at = 2;
+        for (unsigned i = 0; i < count && marks.size() - at >= 7; ++i) {
+            const auto markerId = readBe16(marks.data() + at);
+            const auto position = readBe32(marks.data() + at + 2);
+            const std::size_t nameBytes = 1 + marks[at + 6]; // Pascal string, padded to an even length.
+            if (markerId == id) return position;
+            at += 6 + nameBytes + (nameBytes & 1);
+        }
+        return std::nullopt;
+    };
+    // INST: 8 bytes of note and gain settings, then the sustain loop and the release loop, each
+    // {playMode, beginMarker, endMarker}. Play mode 0 is no loop; 1 forward and 2 forward-backward both repeat.
+    for (const std::size_t loopAt : {std::size_t(8), std::size_t(14)}) {
+        if (readBe16(inst.data() + loopAt) == 0) continue;
+        const auto begin = markerPosition(readBe16(inst.data() + loopAt + 2));
+        const auto end = markerPosition(readBe16(inst.data() + loopAt + 4));
+        if (begin && end && *begin < *end) return fitLoop(*begin, *end, totalFrames);
     }
     return std::nullopt;
 }
