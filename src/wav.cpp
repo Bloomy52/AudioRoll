@@ -237,12 +237,12 @@ std::optional<SampleLoop> readAiffLoop(const std::filesystem::path& path, std::u
     const auto markerPosition = [&](unsigned id) -> std::optional<std::uint32_t> {
         const auto count = readBe16(marks.data());
         std::size_t at = 2;
-        for (unsigned i = 0; i < count && marks.size() - at >= 7; ++i) {
+        for (unsigned i = 0; i < count && at + 7 <= marks.size(); ++i) {
             const auto markerId = readBe16(marks.data() + at);
             const auto position = readBe32(marks.data() + at + 2);
             const std::size_t nameBytes = 1 + marks[at + 6]; // Pascal string, padded to an even length.
             if (markerId == id) return position;
-            at += 6 + nameBytes + (nameBytes & 1);
+            at += 6 + nameBytes + (nameBytes & 1); // May pass the end of a truncated chunk; the loop test stops there.
         }
         return std::nullopt;
     };

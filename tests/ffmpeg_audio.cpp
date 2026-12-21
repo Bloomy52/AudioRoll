@@ -184,6 +184,17 @@ int main(int argc, char** argv) {
             ok &= check(decoded.frames == frames && decoded.loop && decoded.loop->start == 12000 &&
                             decoded.loop->end == 36000,
                         "reads an AIFF INST sustain loop from its MARK markers");
+
+            // A truncated MARK chunk: two markers declared, the first one's name claiming more bytes than are left.
+            std::vector<std::uint8_t> bad;
+            const auto put = [&](std::initializer_list<std::uint8_t> bytes) { bad.insert(bad.end(), bytes); };
+            const auto putTag = [&](const char* t) { bad.insert(bad.end(), t, t + 4); };
+            putTag("FORM"); put({0, 0, 0, 4 + 8 + 10 + 8 + 20}); putTag("AIFF");
+            putTag("MARK"); put({0, 0, 0, 10, 0, 2, 0, 1, 0, 0, 0x2E, 0xE0, 200, 'x'});
+            putTag("INST"); put({0, 0, 0, 20, 60, 0, 0, 127, 1, 127, 0, 0, 0, 1, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0});
+            writeBytes(root / "badmark.aif", bad);
+            ok &= check(!audioroll::readAiffLoop(root / "badmark.aif", frames),
+                        "a truncated AIFF MARK chunk yields no loop instead of reading past it");
         }
         {
             const auto flacPath = root / "startonly.flac";
