@@ -2,8 +2,8 @@
 midi/
 out/
 renders/
-
-
+.cache/
+.idea/
 
 
 
