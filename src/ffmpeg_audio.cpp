@@ -117,8 +117,8 @@ std::optional<SampleLoop> probeLoopTags(const QString& ffprobe, const QString& f
             loopEnd = *loopStart + *loopLen;
         }
     }
-    if (!loopEnd || *loopEnd <= *loopStart || *loopEnd > totalFrames) return std::nullopt;
-    return SampleLoop{static_cast<std::uint32_t>(*loopStart), static_cast<std::uint32_t>(*loopEnd)};
+    // A start with no end or length loops to the end of the audio, as RPG Maker and most game engines read it.
+    return fitLoop(*loopStart, loopEnd.value_or(totalFrames), totalFrames);
 }
 
 QString buildTrackLabel(unsigned index, const QString& title, const QString& language,
@@ -329,6 +329,7 @@ DecodedAudio decodeAudioWithFfmpeg(const std::filesystem::path& path, unsigned a
     decoded.trackIndex = audioTrack;
     decoded.tracks = std::move(tracks);
     decoded.loop = readWavLoop(path, decoded.frames);
+    if (!decoded.loop) decoded.loop = readAiffLoop(path, decoded.frames);
     if (!decoded.loop) {
         decoded.loop = probeLoopTags(findFfprobeExecutable(), filePath, decoded.frames, audioTrack);
     }

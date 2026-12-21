@@ -28,6 +28,11 @@ PcmWav decodePcmWav(const std::vector<std::uint8_t>& bytes);
 PcmWav decodePcmWav(std::istream& input, std::size_t maxBytes);
 
 // Inspect a WAV file for a `smpl` loop chunk without reading all sample data; returns nullopt if absent or not WAV.
+// A loop end past the audio is clamped to it (see fitLoop).
 std::optional<SampleLoop> readWavLoop(const std::filesystem::path& path, std::uint32_t totalFrames);
+
+// Inspect an AIFF or AIFF-C file for an `INST` sustain (else release) loop whose `MARK` markers give its frames;
+// returns nullopt if absent or not AIFF.
+std::optional<SampleLoop> readAiffLoop(const std::filesystem::path& path, std::uint32_t totalFrames);
 
 }
