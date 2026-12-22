@@ -18,7 +18,7 @@ I love watching a piano roll just as much as everybody else does. The way the no
 - **Video export:** film the roll with its audio through FFmpeg, in MP4, MKV, or MOV, up to 3840 × 2160 and 120 fps.
 - **WAV export:** export stereo 16-bit WAV, preserving loop markers where they exist.
 - **Spatial audio (macOS):** drag MIDI tracks or audio channels around a 3D stage, pick a room, and render binaural audio to WAV or video.
-- **Loop-aware playback:** loop points in a file are shown and respected during playback.
+- **Loop-aware playback:** loop points in a file are shown and respected during playback, including WAV `smpl` loops, AIFF/AIFF-C sustain and release loops, and `LOOPSTART`/`LOOPEND` tags — a `LOOPSTART` on its own loops to the end of the file.
 - **Auto volume:** levels playback without changing the audio you export.
 
 ## Getting started
@@ -116,6 +116,8 @@ If your MIDI file is offset by a certain amount of time, you can use `midi offse
 - Auto volume only affects playback. Exports keep their original levels.
 - Video frames are timed exactly to the audio, even when rendering is slower or faster than playback.
 - If `ffmpeg` or `ffprobe` is not on your `PATH`, point AudioRoll at them with the `AUDIOROLL_FFMPEG` and `AUDIOROLL_FFPROBE` environment variables.
+
+- Opus decodes at 48 kHz, so loop tags written in 44.1 kHz samples can land slightly off. M4A only carries loop tags when they are written as `mdta` / iTunes freeform atoms.
 
 ## Limits
 
