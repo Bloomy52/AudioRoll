@@ -344,6 +344,7 @@ struct DetailedAnalyzer {
     std::vector<Window> timingWindows;
     std::array<int, detailedBins> windowAt{};
     std::vector<NoteTemplate> notes;
+    std::vector<float> overlaps; // notes * notes: how much each template looks like each other one (their dot product).
 
     explicit DetailedAnalyzer(unsigned rate) {
         const BandSpec specs[] = {{24, 47, 0.512}, {48, 71, 0.256}, {72, 119, 0.128}};
@@ -357,6 +358,9 @@ struct DetailedAnalyzer {
             timingWindows.push_back(makeWindow(std::max<std::size_t>(128, size / 4), spec.first, spec.last, rate,
                                                detailedDivisions));
         }
+        std::array<double, detailedBins> binHz{};
+        for (int bin = 0; bin < detailedBins; ++bin)
+            binHz[std::size_t(bin)] = frequency(spectrumFirstKey + double(bin) / detailedDivisions);
         for (int key = 0; key < spectrumKeys; ++key) {
             // Put rich spectra before the pure-tone fallback. All are unit norm, so the L1 penalty favours one
             // harmonic explanation over several unrelated pure tones without imposing a polyphony limit.
@@ -371,7 +375,7 @@ struct DetailedAnalyzer {
                     const auto amplitude = std::pow(double(harmonic), -slopes[shape]);
                     for (int bin = 0; bin < detailedBins; ++bin) {
                         const auto& window = windows[std::size_t(windowAt[std::size_t(bin)])];
-                        const auto at = frequency(spectrumFirstKey + double(bin) / detailedDivisions) * window.size / rate;
+                        const auto at = binHz[std::size_t(bin)] * window.size / rate;
                         if (at + 1 >= window.size / 2) continue;
                         const auto partial = hz * window.size / rate;
                         if (std::abs(at - partial) > 3) continue;
@@ -395,24 +399,48 @@ struct DetailedAnalyzer {
                 notes.push_back(std::move(note));
             }
         }
+        overlaps.resize(notes.size() * notes.size());
+        for (std::size_t a = 0; a < notes.size(); ++a) {
+            std::array<float, detailedBins> dense{};
+            for (const auto& bin : notes[a].bins) dense[std::size_t(bin.index)] = bin.weight;
+            for (std::size_t b = a; b < notes.size(); ++b) {
+                float dot = 0;
+                for (const auto& bin : notes[b].bins) dot += bin.weight * dense[std::size_t(bin.index)];
+                overlaps[a * notes.size() + b] = overlaps[b * notes.size() + a] = dot;
+            }
+        }
     }
 
     void fit(const std::array<float, detailedBins>& power, std::array<float, spectrumKeys>& energy,
-             std::array<float, spectrumKeys>& evidence, std::vector<float>& coefficients) const {
+             std::array<float, spectrumKeys>& evidence, std::vector<float>& coefficients,
+             std::vector<float>& matches) const {
         std::array<float, detailedBins> residual{};
         std::array<float, detailedBins> contrast{};
         float peak = 0;
+        std::array<float, detailedBins> amplitude;
+        for (int bin = 0; bin < detailedBins; ++bin) amplitude[std::size_t(bin)] = std::sqrt(power[std::size_t(bin)]);
+        // Broad, unpitched energy (cymbals, snare noise) is not evidence of a keyboard full of notes. `around` holds the
+        // amplitudes within nine bins in order, kept so as the bin moves along.
+        std::array<float, 20> around;
+        int count = 0;
+        const auto enter = [&](float value) {
+            int at = count++;
+            for (; at > 0 && around[std::size_t(at - 1)] > value; --at)
+                around[std::size_t(at)] = around[std::size_t(at - 1)];
+            around[std::size_t(at)] = value;
+        };
+        const auto leave = [&](float value) {
+            int at = 0;
+            while (at + 1 < count && around[std::size_t(at)] < value) ++at;
+            for (--count; at < count; ++at) around[std::size_t(at)] = around[std::size_t(at + 1)];
+        };
+        for (int bin = 0; bin < 9; ++bin) enter(amplitude[std::size_t(bin)]);
         for (int bin = 0; bin < detailedBins; ++bin) {
-            // Broad, unpitched energy (cymbals, snare noise) is not evidence of a keyboard full of notes.
-            std::array<float, 19> around{};
-            int count = 0;
-            for (int i = std::max(0, bin - 9); i <= std::min(detailedBins - 1, bin + 9); ++i)
-                around[std::size_t(count++)] = std::sqrt(power[std::size_t(i)]);
-            const auto end = around.begin() + count;
-            std::nth_element(around.begin(), around.begin() + count / 4, end);
-            const auto value = std::max(0.0f, std::sqrt(power[std::size_t(bin)]) - 0.85f * around[std::size_t(count / 4)]);
-            std::nth_element(around.begin(), around.begin() + count / 2, end);
-            contrast[std::size_t(bin)] = std::sqrt(power[std::size_t(bin)]) / std::max(1e-7f, around[std::size_t(count / 2)]);
+            if (bin >= 10) leave(amplitude[std::size_t(bin - 10)]);
+            if (bin + 9 < detailedBins) enter(amplitude[std::size_t(bin + 9)]);
+            const auto own = amplitude[std::size_t(bin)];
+            const auto value = std::max(0.0f, own - 0.85f * around[std::size_t(count / 4)]);
+            contrast[std::size_t(bin)] = own / std::max(1e-7f, around[std::size_t(count / 2)]);
             residual[std::size_t(bin)] = value;
             peak = std::max(peak, value);
         }
@@ -421,20 +449,29 @@ struct DetailedAnalyzer {
         if (peak < 1e-7f) return;
         coefficients.assign(notes.size(), 0);
         const auto penalty = peak * 0.045f;
+        // How well each template matches what is left of the spectrum. Changing one note's coefficient changes the others'
+        // matches by their overlap with it, so the spectrum itself is only looked at once. Most notes stay at zero,
+        // and those cost a comparison per pass.
+        const auto size = notes.size();
+        matches.resize(size);
+        for (std::size_t n = 0; n < size; ++n) {
+            float dot = 0;
+            for (const auto& bin : notes[n].bins) dot += bin.weight * residual[std::size_t(bin.index)];
+            matches[n] = dot;
+        }
         for (int pass = 0; pass < 28; ++pass) {
             float change = 0;
-            for (std::size_t n = 0; n < notes.size(); ++n) {
-                const auto index = pass % 2 ? notes.size() - 1 - n : n;
-                const auto& note = notes[index];
-                float dot = 0;
-                for (const auto& bin : note.bins) dot += bin.weight * residual[std::size_t(bin.index)];
+            for (std::size_t n = 0; n < size; ++n) {
+                const auto index = pass % 2 ? size - 1 - n : n;
                 const auto old = coefficients[index];
-                const auto value = std::max(0.0f, old + dot - penalty);
+                const auto value = std::max(0.0f, old + matches[index] - penalty);
                 const auto delta = value - old;
                 if (delta == 0) continue;
                 coefficients[index] = value;
                 change = std::max(change, std::abs(delta));
-                for (const auto& bin : note.bins) residual[std::size_t(bin.index)] -= delta * bin.weight;
+                const auto* overlap = &overlaps[index * size];
+                auto* match = matches.data();
+                for (std::size_t other = 0; other < size; ++other) match[other] -= delta * overlap[other];
             }
             if (change < peak * 0.001f) break;
         }
@@ -467,7 +504,8 @@ struct DetailedAnalyzer {
     }
 
     void row(const Pcm& pcm, unsigned rate, std::size_t centre, Scratch& scratch,
-             std::vector<float>& coefficients, float* db, std::uint8_t* balance, std::uint8_t* evidence) const {
+             std::vector<float>& coefficients, std::vector<float>& matches, float* db, std::uint8_t* balance,
+             std::uint8_t* evidence) const {
         std::array<float, detailedBins> left{}, right{};
         std::array<float, detailedBins> shortLeft{}, shortRight{};
         int offset = 0;
@@ -480,8 +518,8 @@ struct DetailedAnalyzer {
         }
         std::array<float, spectrumKeys> l{}, r{};
         std::array<float, spectrumKeys> leftEvidence{}, rightEvidence{};
-        fit(left, l, leftEvidence, coefficients);
-        fit(right, r, rightEvidence, coefficients);
+        fit(left, l, leftEvidence, coefficients, matches);
+        fit(right, r, rightEvidence, coefficients, matches);
         // The fit uses longer windows to distinguish fundamentals. A short local RMS gate stops it painting
         // notes into silence before an attack or after a release, without undoing a weak-fundamental fit.
         const auto half = std::size_t(rate * 0.015);
@@ -972,14 +1010,14 @@ Spectrogram analyzeSpectrogram(const std::vector<std::int16_t>& stereo, unsigned
     const auto work = [&] {
         try {
             Scratch scratch;
-            std::vector<float> coefficients;
+            std::vector<float> coefficients, matches;
             for (;;) {
                 if (failed.load() || (cancel && cancel->load())) return;
                 const auto from = next.fetch_add(chunk);
                 if (from >= grid.rows) return;
                 for (auto row = from; row < std::min(grid.rows, from + chunk); ++row) {
                     if (detailed)
-                        detailed->row(pcm, rate, row * hopFrames, scratch, coefficients, &db[row * spectrumKeys],
+                        detailed->row(pcm, rate, row * hopFrames, scratch, coefficients, matches, &db[row * spectrumKeys],
                                       &grid.balance[row * spectrumKeys], &evidence[row * spectrumKeys]);
                     else
                         analyzeRow(bands, pcm, row * hopFrames, scratch, &db[row * spectrumKeys],
