@@ -108,15 +108,24 @@ SequencePlan buildStandaloneMidiPlan(const MidiFile& file, unsigned rate, std::u
     return plan;
 }
 
-LoadedSound loadMidiSound(const MediaEntry& entry) {
+void checkCancelled(const std::atomic<bool>* cancel) {
+    if (cancel && cancel->load()) throw Error("cancelled", 0, "loading was cancelled");
+}
+
+LoadedSound loadMidiSound(const MediaEntry& entry, const std::atomic<bool>* cancel, bool withStems) {
     errno = 0;
     std::ifstream input(entry.path, std::ios::binary);
     if (!input.is_open()) {
         throw Error("open_failed", 0, "could not open the MIDI file");
     }
     const std::vector<std::uint8_t> bytes{std::istreambuf_iterator<char>(input), {}};
-    const auto midi = readMidi(bytes);
-    auto synth = synthesizeMidi(midi, 44100, true);
+    const auto file = std::make_shared<const MidiFile>(readMidi(bytes));
+    const auto& midi = *file;
+    checkCancelled(cancel);
+    auto synth = synthesizeMidi(midi, 44100, cancel);
+    checkCancelled(cancel);
+    if (withStems) synth.stems = synthesizeMidiStems(midi, synth.rate, synth.scale, cancel);
+    checkCancelled(cancel);
 
     LoadedSound result;
     result.id = entry.id;
@@ -126,6 +135,8 @@ LoadedSound loadMidiSound(const MediaEntry& entry) {
     result.sourceChannels = 2;
     result.channelChoices = {{0, 1}};
     result.pcm = std::move(synth.pcm);
+    result.midi = file;
+    result.midiScale = synth.scale;
     result.midiStems = std::move(synth.stems);
     result.clipGain = synth.clipGain;
     result.source = toUtf8(entry.path);
@@ -141,9 +152,11 @@ LoadedSound loadMidiSound(const MediaEntry& entry) {
 }
 
 LoadedSound loadAudioSound(const MediaEntry& entry, unsigned channelPair,
-                           std::shared_ptr<const DecodedAudio> cachedDecoded, unsigned audioTrack) {
+                           std::shared_ptr<const DecodedAudio> cachedDecoded, unsigned audioTrack,
+                           const std::atomic<bool>* cancel) {
     auto decoded = cachedDecoded ? std::move(cachedDecoded)
-                                 : std::make_shared<const DecodedAudio>(decodeAudioWithFfmpeg(entry.path, audioTrack));
+                                 : std::make_shared<const DecodedAudio>(
+                                       decodeAudioWithFfmpeg(entry.path, audioTrack, cancel));
     if (decoded->channels == 0 || decoded->rate == 0) {
         throw Error("invalid_audio", 0, "decoded audio has no channels or sample rate");
     }
@@ -166,10 +179,12 @@ LoadedSound loadAudioSound(const MediaEntry& entry, unsigned channelPair,
     result.loop = decoded->loop;
     result.source = toUtf8(entry.path);
     result.pcm = extractStereoChannels(*decoded, result.channelChoices[channelPair]);
+    checkCancelled(cancel);
     result.peaks = peaksOf(result.pcm);
     result.clipGain = antiClipGain(peak16(result.pcm));
     if (result.clipGain != 1.0) result.diagnostics.push_back(clipNotice(result.clipGain));
     result.autoGainDb = measurePlaybackGain(result.pcm, result.rate).gainDb;
+    checkCancelled(cancel);
     loadRollSidecars(result, entry.path, entry.name);
     return result;
 }
@@ -286,9 +301,11 @@ RollHints loadRollHints(const fs::path& sidecar, const std::string& sound, std::
 }
 
 LoadedSound loadSound(const MediaEntry& entry, unsigned channelPair,
-                      std::shared_ptr<const DecodedAudio> cachedDecoded, unsigned audioTrack) {
-    if (entry.kind == MediaKind::Midi) return loadMidiSound(entry);
-    return loadAudioSound(entry, channelPair, std::move(cachedDecoded), audioTrack);
+                      std::shared_ptr<const DecodedAudio> cachedDecoded, unsigned audioTrack,
+                      const std::atomic<bool>* cancel, bool withStems) {
+    checkCancelled(cancel);
+    if (entry.kind == MediaKind::Midi) return loadMidiSound(entry, cancel, withStems);
+    return loadAudioSound(entry, channelPair, std::move(cachedDecoded), audioTrack, cancel);
 }
 
 namespace {
@@ -312,12 +329,18 @@ ExportResult exportWav(const LoadedSound& sound) {
     return finishWavExport(sound.rate, sound.loop, sound.pcm);
 }
 
+void renderMissingStems(const LoadedSound& sound, std::vector<SpatialSource>& sources) {
+    if (!sound.midi || !needsStems(sources)) return;
+    attachStems(sources, synthesizeMidiStems(*sound.midi, sound.rate, sound.midiScale));
+}
+
 ExportResult exportSpatialWav(const LoadedSound& sound,
-                              const std::vector<SpatialSource>& sources,
+                              std::vector<SpatialSource> sources,
                               const SpatialSettings& settings) {
     if (sound.rate == 0 || sources.empty()) {
         throw Error("invalid_audio", 0, "there is no spatial audio to export");
     }
+    renderMissingStems(sound, sources);
     std::vector<std::int16_t> stereo;
     QString error;
     if (!SpatialAudioEngine::renderOffline(sound, sources, settings, sound.clipGain, stereo, error)) {

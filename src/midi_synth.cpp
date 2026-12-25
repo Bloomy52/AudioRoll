@@ -28,38 +28,83 @@ float uniformNoise(std::uint32_t& state) {
     return static_cast<float>(static_cast<int>(nextRand(state) >> 16) - 32768) / 32768.0f;
 }
 
-void renderDrum(const MidiNote& note, unsigned rate, std::vector<float>& mix, std::vector<float>* stem,
-                std::uint32_t& rng) {
-    const auto start = static_cast<std::size_t>(std::max(0.0, note.start) * rate);
-    const auto totalFrames = mix.size() / 2;
-    if (start >= totalFrames) return;
-    const float amp = std::pow(std::clamp(note.velocity, 1u, 127u) / 127.0f, 1.4f) * 0.28f;
-    const auto key = note.key;
+bool openCymbal(unsigned key) {
+    return key == 46 || key == 49 || key == 51 || key == 52 || key == 55 || key == 57 || key == 59;
+}
 
-    // Kick (35, 36): exponential pitch-drop sine thump.
+// Where one stretch of time is rendered to: frames [from, to) of the stereo mix, or of nothing when only the
+// instruments' own tracks are wanted.
+struct Stretch {
+    std::size_t from = 0, to = 0; // Frames.
+    float* mix = nullptr;         // Interleaved stereo, starting at `from`.
+};
+
+// A drum hit, worked out once and then rendered a stretch at a time.
+struct Drum {
+    enum class Kind { Thump, Cymbal, Snare };
+
+    std::size_t start = 0, length = 0; // Frames.
+    unsigned track = 0, key = 0;
+    Kind kind = Kind::Snare;
+    float amp = 0;
+    std::uint32_t rng = 0; // The noise as this hit finds it.
+};
+
+// False when the hit makes no sound. Drums share one run of noise, so this moves `rng` past what the hit uses.
+bool makeDrum(const MidiNote& note, unsigned rate, std::size_t totalFrames, std::uint32_t& rng, Drum& drum) {
+    drum.start = static_cast<std::size_t>(std::max(0.0, note.start) * rate);
+    if (drum.start >= totalFrames) return false;
+    const auto key = note.key;
+    drum.key = key;
+    drum.amp = std::pow(std::clamp(note.velocity, 1u, 127u) / 127.0f, 1.4f) * 0.28f;
+    double seconds = 0.24;
     if (key == 35 || key == 36 || key == 41 || key == 43 || key == 45) {
+        drum.kind = Drum::Kind::Thump;
+        seconds = 0.32;
+    } else if (key == 42 || key == 44 || key == 46 || key >= 49) {
+        drum.kind = Drum::Kind::Cymbal;
+        seconds = openCymbal(key) ? 0.65 : 0.14;
+    }
+    drum.length = std::min(totalFrames - drum.start, static_cast<std::size_t>(seconds * rate));
+    drum.rng = rng;
+    if (drum.kind != Drum::Kind::Thump)
+        for (std::size_t i = 0; i < drum.length; ++i) nextRand(rng);
+    return true;
+}
+
+// Adds the hit's frames within the stretch. A hit is short, so one that began earlier is simply run from its start.
+void renderDrum(const Drum& drum, unsigned rate, const Stretch& out, float* stem) {
+    if (drum.start >= out.to || drum.start + drum.length <= out.from) return;
+    const auto len = std::min(drum.length, out.to - drum.start);
+    const auto key = drum.key;
+    const float amp = drum.amp;
+    auto rng = drum.rng;
+    const auto add = [&](std::size_t i, float sample) {
+        if (drum.start + i < out.from) return;
+        const auto at = drum.start + i - out.from;
+        if (out.mix) {
+            out.mix[at * 2] += sample;
+            out.mix[at * 2 + 1] += sample;
+        }
+        if (stem) stem[at] += sample;
+    };
+
+    double phase = 0;
+    switch (drum.kind) {
+    case Drum::Kind::Thump: { // Kick and toms: exponential pitch-drop sine thump.
         const double baseHz = (key == 35 || key == 36) ? 48.0 : 70.0 + (key - 41) * 14.0;
         const double sweepHz = (key == 35 || key == 36) ? 115.0 : 80.0;
-        const auto len = std::min(totalFrames - start, static_cast<std::size_t>(0.32 * rate));
-        double phase = 0;
         for (std::size_t i = 0; i < len; ++i) {
             const double t = static_cast<double>(i) / rate;
             const double hz = baseHz + sweepHz * std::exp(-t * 36.0);
             phase += twoPi * hz / rate;
             const float env = static_cast<float>(std::min(1.0, t / 0.002) * std::exp(-t * 14.0));
-            const float sample = amp * 1.4f * env * static_cast<float>(std::sin(phase));
-            mix[(start + i) * 2] += sample;
-            mix[(start + i) * 2 + 1] += sample;
-            if (stem) (*stem)[start + i] += sample;
+            add(i, amp * 1.4f * env * static_cast<float>(std::sin(phase)));
         }
-        return;
+        break;
     }
-
-    // Hi-hats / cymbals (42, 44, 46, 49, 51, 52, 55, 57, 59): high-passed noise burst.
-    if (key == 42 || key == 44 || key == 46 || key >= 49) {
-        const bool open = (key == 46 || key == 49 || key == 51 || key == 52 || key == 55 || key == 57 || key == 59);
-        const double decay = open ? 5.5 : 32.0;
-        const auto len = std::min(totalFrames - start, static_cast<std::size_t>((open ? 0.65 : 0.14) * rate));
+    case Drum::Kind::Cymbal: { // Hi-hats and cymbals: high-passed noise burst.
+        const double decay = openCymbal(key) ? 5.5 : 32.0;
         float prev = 0;
         for (std::size_t i = 0; i < len; ++i) {
             const double t = static_cast<double>(i) / rate;
@@ -67,26 +112,19 @@ void renderDrum(const MidiNote& note, unsigned rate, std::vector<float>& mix, st
             const float hp = n - 0.85f * prev;
             prev = n;
             const float env = static_cast<float>(std::exp(-t * decay));
-            const float sample = amp * 0.65f * env * hp;
-            mix[(start + i) * 2] += sample;
-            mix[(start + i) * 2 + 1] += sample;
-            if (stem) (*stem)[start + i] += sample;
+            add(i, amp * 0.65f * env * hp);
         }
-        return;
+        break;
     }
-
-    // Snare / clap / rim / other GM percussion: tone + bandpassed noise.
-    const auto len = std::min(totalFrames - start, static_cast<std::size_t>(0.24 * rate));
-    double phase = 0;
-    for (std::size_t i = 0; i < len; ++i) {
-        const double t = static_cast<double>(i) / rate;
-        phase += twoPi * 185.0 / rate;
-        const float body = static_cast<float>(std::sin(phase) * std::exp(-t * 24.0)) * 0.55f;
-        const float snap = uniformNoise(rng) * static_cast<float>(std::exp(-t * 18.0)) * 0.75f;
-        const float sample = amp * (body + snap);
-        mix[(start + i) * 2] += sample;
-        mix[(start + i) * 2 + 1] += sample;
-        if (stem) (*stem)[start + i] += sample;
+    case Drum::Kind::Snare: // Snare / clap / rim / other GM percussion: tone + bandpassed noise.
+        for (std::size_t i = 0; i < len; ++i) {
+            const double t = static_cast<double>(i) / rate;
+            phase += twoPi * 185.0 / rate;
+            const float body = static_cast<float>(std::sin(phase) * std::exp(-t * 24.0)) * 0.55f;
+            const float snap = uniformNoise(rng) * static_cast<float>(std::exp(-t * 18.0)) * 0.75f;
+            add(i, amp * (body + snap));
+        }
+        break;
     }
 }
 
@@ -96,7 +134,7 @@ struct Voice {
     static constexpr int maxHarmonics = 6;
 
     std::size_t start = 0, end = 0; // Frames.
-    std::size_t stem = 0;
+    unsigned track = 0;
     float leftGain = 0, rightGain = 0, stemGain = 0;
     double noteDuration = 0, decayRate = 0, step = 0; // step: the fundamental's phase per frame.
     int harmonics = 0;
@@ -138,13 +176,12 @@ bool makeVoice(const MidiNote& note, unsigned rate, std::size_t totalFrames, Voi
     return voice.harmonics > 0;
 }
 
-// Adds the voice's frames in [from, to). sin and exp are only called at the start of each block: within one, the angle
+// Adds the voice's frames within the stretch. sin and exp are only called at the start of each block: within one, the angle
 // and the envelope are turned and scaled from there by tables, in plain loops the compiler can vectorise.
-void renderVoice(const Voice& voice, unsigned rate, std::size_t from, std::size_t to, std::vector<float>& mix,
-                 std::vector<float>* stem) {
+void renderVoice(const Voice& voice, unsigned rate, const Stretch& stretch, float* stem) {
     constexpr auto block = Voice::block;
-    from = std::max(from, voice.start);
-    to = std::min(to, voice.end);
+    const auto from = std::max(stretch.from, voice.start);
+    const auto to = std::min(stretch.to, voice.end);
     if (from >= to) return;
 
     std::array<float, block> turnSin, turnCos, decay, release;
@@ -191,102 +228,157 @@ void renderVoice(const Voice& voice, unsigned rate, std::size_t from, std::size_
             }
         }
         for (std::size_t i = 0; i < block; ++i) wave[i] *= env[i];
-        auto* out = &mix[at * 2];
-        for (std::size_t i = 0; i < count; ++i) {
-            out[2 * i] += wave[i] * voice.leftGain;
-            out[2 * i + 1] += wave[i] * voice.rightGain;
+        if (stretch.mix) {
+            auto* out = stretch.mix + (at - stretch.from) * 2;
+            for (std::size_t i = 0; i < count; ++i) {
+                out[2 * i] += wave[i] * voice.leftGain;
+                out[2 * i + 1] += wave[i] * voice.rightGain;
+            }
         }
         if (stem) {
-            auto* mono = &(*stem)[at];
+            auto* mono = stem + (at - stretch.from);
             for (std::size_t i = 0; i < count; ++i) mono[i] += wave[i] * voice.stemGain;
         }
     }
 }
 
-}
+constexpr unsigned trackLimit = 32;
 
-SynthesizedMidi synthesizeMidi(const MidiFile& midi, unsigned rate, bool includeStems) {
-    SynthesizedMidi result;
-    result.rate = std::max(8000u, rate);
+// Everything a file plays, ready to be rendered one stretch of time after another.
+struct Score {
+    unsigned rate = 44100;
+    std::size_t frames = 0;
+    std::vector<Drum> drums;
+    std::vector<Voice> voices;
+    struct Track {
+        std::size_t notes = 0, drumNotes = 0;
+    };
+    std::map<unsigned, Track> tracks;
+};
+
+Score readScore(const MidiFile& midi, unsigned rate) {
+    Score score;
+    score.rate = std::max(8000u, rate);
     double lastEnd = midi.seconds;
     for (const auto& note : midi.notes) lastEnd = std::max(lastEnd, note.end);
-    const double totalSeconds = std::max(0.1, lastEnd + 0.5);
-    const auto frames = static_cast<std::size_t>(std::ceil(totalSeconds * result.rate));
+    score.frames = static_cast<std::size_t>(std::ceil(std::max(0.1, lastEnd + 0.5) * score.rate));
 
-    std::vector<float> mix(frames * 2, 0.0f);
-    struct StemAccum {
-        std::vector<float> mono;
-        std::size_t totalNotes = 0;
-        std::size_t drumNotes = 0;
-    };
-    std::map<unsigned, StemAccum> stemMap;
-    constexpr unsigned trackLimit = 32;
-
-    // Drums share one run of noise, so they are rendered here in order; the other notes are only gathered.
     std::uint32_t rng = 0x51a7b3c9u;
-    std::vector<Voice> voices;
-    std::vector<std::vector<float>*> stems;
     for (const auto& note : midi.notes) {
-        std::vector<float>* stem = nullptr;
-        unsigned track = 0;
-        if (includeStems) {
-            track = std::min(note.part, trackLimit - 1);
-            auto& entry = stemMap[track];
-            if (entry.mono.empty()) entry.mono.assign(frames, 0.0f);
-            ++entry.totalNotes;
-            if (note.channel == 9) ++entry.drumNotes;
-            stem = &entry.mono;
-        }
-        if (note.channel == 9) renderDrum(note, result.rate, mix, stem, rng);
-        else if (Voice voice; makeVoice(note, result.rate, frames, voice)) {
-            voice.stem = track;
-            voices.push_back(voice);
+        const auto track = std::min(note.part, trackLimit - 1);
+        auto& entry = score.tracks[track];
+        ++entry.notes;
+        if (note.channel == 9) {
+            ++entry.drumNotes;
+            if (Drum drum; makeDrum(note, score.rate, score.frames, rng, drum)) {
+                drum.track = track;
+                score.drums.push_back(drum);
+            }
+        } else if (Voice voice; makeVoice(note, score.rate, score.frames, voice)) {
+            voice.track = track;
+            score.voices.push_back(voice);
         }
     }
-    if (includeStems) {
-        stems.assign(trackLimit, nullptr);
-        for (auto& [track, entry] : stemMap) stems[track] = &entry.mono;
-    }
-    // Each worker renders every voice over its own stretch of time, so no two write to the same frames, and the sums
-    // do not depend on how many workers there are.
-    constexpr std::size_t stretch = 1 << 16;
-    aer::parallelFor((frames + stretch - 1) / stretch, 1, nullptr, [&](std::size_t index) {
-        const auto from = index * stretch, to = std::min(frames, from + stretch);
-        for (const auto& voice : voices)
-            renderVoice(voice, result.rate, from, to, mix, includeStems ? stems[voice.stem] : nullptr);
-    });
+    return score;
+}
 
-    float peak = 0.0f;
-    for (const float sample : mix) peak = std::max(peak, std::abs(sample));
-    for (const auto& [track, entry] : stemMap) {
-        for (const float sample : entry.mono) peak = std::max(peak, std::abs(sample));
+// The instruments' own tracks over one stretch, holding only those heard in it.
+struct TrackBuffers {
+    std::array<std::vector<float>, trackLimit> mono;
+
+    float* at(unsigned track, std::size_t frames) {
+        auto& samples = mono[track];
+        if (samples.empty()) samples.assign(frames, 0.0f);
+        return samples.data();
     }
-    const double scale = peak > 0.891f ? 0.891 / peak : 1.0;
+};
+
+// Each worker renders everything over its own stretch of time, so no two write to the same frames, and the sums do not
+// depend on how many workers there are.
+constexpr std::size_t stretchFrames = 1 << 16;
+
+std::size_t stretchCount(const Score& score) { return (score.frames + stretchFrames - 1) / stretchFrames; }
+
+void renderStretch(const Score& score, const Stretch& stretch, TrackBuffers& tracks) {
+    const auto frames = stretch.to - stretch.from;
+    for (const auto& drum : score.drums)
+        if (drum.start < stretch.to && drum.start + drum.length > stretch.from)
+            renderDrum(drum, score.rate, stretch, tracks.at(drum.track, frames));
+    for (const auto& voice : score.voices)
+        if (voice.start < stretch.to && voice.end > stretch.from)
+            renderVoice(voice, score.rate, stretch, tracks.at(voice.track, frames));
+}
+
+std::vector<MidiStem> describeStems(const MidiFile& midi, const Score& score) {
+    std::vector<MidiStem> stems;
+    stems.reserve(score.tracks.size());
+    for (const auto& [track, entry] : score.tracks) {
+        MidiStem stem;
+        stem.track = track;
+        stem.name = track < midi.partNames.size() && !midi.partNames[track].empty()
+                        ? midi.partNames[track]
+                        : "Track " + std::to_string(track + 1);
+        stem.percussion = entry.drumNotes > 0 && entry.drumNotes * 2 >= entry.notes;
+        stems.push_back(std::move(stem));
+    }
+    return stems;
+}
+
+}
+
+SynthesizedMidi synthesizeMidi(const MidiFile& midi, unsigned rate, const std::atomic<bool>* cancel) {
+    const auto score = readScore(midi, rate);
+    SynthesizedMidi result;
+    result.rate = score.rate;
+    std::vector<float> mix(score.frames * 2, 0.0f);
+
+    // The instruments' tracks share the mix's level, so their peaks count towards it even though they are not kept.
+    std::vector<float> peaks(stretchCount(score), 0.0f);
+    if (!aer::parallelFor(peaks.size(), 1, cancel, [&](std::size_t index) {
+            const auto from = index * stretchFrames, to = std::min(score.frames, from + stretchFrames);
+            TrackBuffers tracks;
+            renderStretch(score, {from, to, &mix[from * 2]}, tracks);
+            float peak = 0.0f;
+            for (auto i = from * 2; i < to * 2; ++i) peak = std::max(peak, std::abs(mix[i]));
+            for (const auto& mono : tracks.mono)
+                for (const float sample : mono) peak = std::max(peak, std::abs(sample));
+            peaks[index] = peak;
+        }))
+        return {};
+    float peak = 0.0f;
+    for (const float each : peaks) peak = std::max(peak, each);
+    result.scale = peak > 0.891f ? 0.891 / peak : 1.0;
 
     result.pcm.resize(mix.size());
     for (std::size_t i = 0; i < mix.size(); ++i) {
-        result.pcm[i] = scaleTo16(static_cast<double>(mix[i]) * 32767.0, scale);
+        result.pcm[i] = scaleTo16(static_cast<double>(mix[i]) * 32767.0, result.scale);
     }
-    if (includeStems) {
-        result.stems.reserve(stemMap.size());
-        for (const auto& [track, entry] : stemMap) {
-            MidiStem stem;
-            stem.track = track;
-            if (track < midi.partNames.size() && !midi.partNames[track].empty()) {
-                stem.name = midi.partNames[track];
-            } else {
-                stem.name = "Track " + std::to_string(track + 1);
-            }
-            stem.percussion = entry.drumNotes > 0 && entry.drumNotes * 2 >= entry.totalNotes;
-            stem.mono.resize(entry.mono.size());
-            for (std::size_t i = 0; i < entry.mono.size(); ++i) {
-                stem.mono[i] = scaleTo16(static_cast<double>(entry.mono[i]) * 32767.0, scale);
-            }
-            result.stems.push_back(std::move(stem));
-        }
-    }
-    result.clipGain = 1.0;
+    result.stems = describeStems(midi, score);
     return result;
+}
+
+std::vector<MidiStem> synthesizeMidiStems(const MidiFile& midi, unsigned rate, double scale,
+                                          const std::atomic<bool>* cancel) {
+    const auto score = readScore(midi, rate);
+    auto stems = describeStems(midi, score);
+    std::array<std::int16_t*, trackLimit> out{};
+    for (auto& stem : stems) {
+        auto mono = std::make_shared<std::vector<std::int16_t>>(score.frames);
+        out[stem.track] = mono->data();
+        stem.mono = std::move(mono);
+    }
+    if (!aer::parallelFor(stretchCount(score), 1, cancel, [&](std::size_t index) {
+            const auto from = index * stretchFrames, to = std::min(score.frames, from + stretchFrames);
+            TrackBuffers tracks;
+            renderStretch(score, {from, to, nullptr}, tracks);
+            for (std::size_t track = 0; track < trackLimit; ++track) {
+                const auto& mono = tracks.mono[track];
+                for (std::size_t i = 0; i < mono.size(); ++i)
+                    out[track][from + i] = scaleTo16(static_cast<double>(mono[i]) * 32767.0, scale);
+            }
+        }))
+        return {};
+    return stems;
 }
 
 }

@@ -57,6 +57,7 @@ struct SharedPlaybackState {
     std::atomic<float> guard{1.0f};
 
     struct SourceMeta {
+        std::shared_ptr<const std::vector<std::int16_t>> stem; // Keeps `samples` alive where the sound does not.
         const std::int16_t* samples = nullptr;
         std::uint64_t frames = 0;
         unsigned stride = 1;
@@ -605,6 +606,7 @@ bool SpatialAudioEngine::prepare(const std::shared_ptr<const LoadedSound>& sound
         state->metas.reserve(sources.size());
         for (const auto& s : sources) {
             auto meta = std::make_unique<SharedPlaybackState::SourceMeta>();
+            meta->stem = s.stem;
             meta->samples = s.samples;
             meta->frames = s.frames;
             meta->stride = s.stride;
@@ -879,7 +881,8 @@ bool renderGraphOffline(const LoadedSound& sound,
                         double gain,
                         GraphOutput output,
                         std::vector<float>& rendered,
-                        QString& error) {
+                        QString& error,
+                        const std::atomic<bool>* cancel = nullptr) {
     rendered.clear();
     if (sound.rate == 0 || sources.empty()) {
         error = QStringLiteral("no spatial audio sources to render");
@@ -900,6 +903,7 @@ bool renderGraphOffline(const LoadedSound& sound,
     state->metas.reserve(sources.size());
     for (const auto& s : sources) {
         auto meta = std::make_unique<SharedPlaybackState::SourceMeta>();
+        meta->stem = s.stem;
         meta->samples = s.samples;
         meta->frames = s.frames;
         meta->stride = s.stride;
@@ -958,6 +962,11 @@ bool renderGraphOffline(const LoadedSound& sound,
     rendered.reserve(static_cast<std::size_t>(state->totalFrames) * channels);
     std::uint64_t remaining = state->totalFrames;
     while (remaining > 0) {
+        if (cancel && cancel->load()) {
+            error = QStringLiteral("cancelled");
+            [engine stop];
+            return false;
+        }
         const AVAudioFrameCount toRender =
             static_cast<AVAudioFrameCount>(std::min<std::uint64_t>(remaining, maxFramesPerSlice));
         const auto status = [engine renderOffline:toRender toBuffer:buffer error:&nsErr];
@@ -988,11 +997,13 @@ bool SpatialAudioEngine::renderOffline(const LoadedSound& sound,
                                        const SpatialSettings& settings,
                                        double gain,
                                        std::vector<std::int16_t>& outStereo,
-                                       QString& error) {
+                                       QString& error,
+                                       const std::atomic<bool>* cancel) {
     outStereo.clear();
     @autoreleasepool {
         std::vector<float> rendered;
-        if (!renderGraphOffline(sound, sources, settings, gain, GraphOutput::Binaural, rendered, error)) return false;
+        if (!renderGraphOffline(sound, sources, settings, gain, GraphOutput::Binaural, rendered, error, cancel))
+            return false;
 
         float peak = 0.0f;
         for (const float s : rendered) peak = std::max(peak, std::abs(s));

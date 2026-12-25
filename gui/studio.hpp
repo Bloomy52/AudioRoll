@@ -327,6 +327,10 @@ private:
     void retrackAsync();
 
     void startAudio();
+    // startAudio(), carrying on from where the sound was.
+    void restartAudio();
+    // Renders a MIDI file's instruments for spatial audio off this thread, then moves playback over to them.
+    void renderStemsAsync();
     void teardownAudio();
     bool startSink();
     // Starts the output on a paused seek and suspends it at once, so it is filled and play only has to resume.
@@ -389,6 +393,9 @@ private:
     QString currentName_, currentSet_, exportFolder_;
     int pending_ = -1;
     std::uint64_t loadToken_ = 0;
+    std::shared_ptr<std::atomic<bool>> cancelLoad_;
+    std::shared_ptr<std::atomic<bool>> cancelStems_; // Set while they are being rendered.
+    void cancelLoad();
     VideoExporter* video_ = nullptr;
     bool videoWritten_ = false;
 

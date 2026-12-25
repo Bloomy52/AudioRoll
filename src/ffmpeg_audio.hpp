@@ -4,6 +4,7 @@
 
 #include <QString>
 
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -42,11 +43,14 @@ QString findFfmpegExecutable();
 QString findFfprobeExecutable();
 
 // Lists the audio streams in an audio or video container using external ffprobe.
-std::vector<AudioTrackInfo> probeAudioTracks(const std::filesystem::path& path);
+std::vector<AudioTrackInfo> probeAudioTracks(const std::filesystem::path& path,
+                                             const std::atomic<bool>* cancel = nullptr);
 
 // Decodes audio stream `audioTrack` (`0:a:<audioTrack>`) from any compatible audio or video file to interleaved PCM16.
 // Throws audioroll::Error on missing executable, unsupported input, missing audio track, or decode failure.
-DecodedAudio decodeAudioWithFfmpeg(const std::filesystem::path& path, unsigned audioTrack = 0);
+// Setting `cancel` stops ffmpeg and throws a "cancelled" error.
+DecodedAudio decodeAudioWithFfmpeg(const std::filesystem::path& path, unsigned audioTrack = 0,
+                                   const std::atomic<bool>* cancel = nullptr);
 
 // Extracts stereo (or duplicated mono) samples for `channelSelection` (1 or 2 channel indices) from `decoded`.
 std::vector<std::int16_t> extractStereoChannels(const DecodedAudio& decoded,

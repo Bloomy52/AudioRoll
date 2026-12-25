@@ -5,6 +5,7 @@
 #include <QColor>
 #include <QString>
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <vector>
@@ -55,7 +56,9 @@ struct SpatialSource {
     // Speaker position the stream's channel layout declares for this channel (the original mix placement).
     SpatialPosition layoutPosition;
 
-    // Non-owning slice view into PCM16 samples owned by LoadedSound.
+    // Slice view into PCM16 samples: a MIDI instrument's, kept alive by `stem` and null until rendered, or ones owned
+    // by LoadedSound.
+    std::shared_ptr<const std::vector<std::int16_t>> stem;
     const std::int16_t* samples = nullptr;
     std::uint64_t frames = 0;
     unsigned stride = 1;
@@ -73,6 +76,10 @@ struct SpatialSettings {
 // stream's channel layout declares; with `originalMix` false, plain stereo follows `preset` instead.
 std::vector<SpatialSource> buildSpatialSources(const LoadedSound& sound, SpatialPreset preset, bool originalMix = false);
 // Updates the positions of `sources` in place according to `preset`.
+// Whether these are MIDI instruments whose audio is still to be rendered, and handing it to them once it is.
+bool needsStems(const std::vector<SpatialSource>& sources);
+void attachStems(std::vector<SpatialSource>& sources, const std::vector<MidiStem>& stems);
+
 void applySpatialPreset(std::vector<SpatialSource>& sources, MediaKind kind, SpatialPreset preset);
 // Returns every source to the speaker position its stream declares.
 void applyOriginalLayout(std::vector<SpatialSource>& sources);
@@ -126,7 +133,8 @@ public:
                               const SpatialSettings& settings,
                               double gain,
                               std::vector<std::int16_t>& outStereo,
-                              QString& error);
+                              QString& error,
+                              const std::atomic<bool>* cancel = nullptr);
 
     // Renders `sound` offline through the live playback graph into interleaved float 5.1
     // (L, R, C, LFE, Ls, Rs) — exactly the speaker feed macOS Spatial Audio receives during playback.

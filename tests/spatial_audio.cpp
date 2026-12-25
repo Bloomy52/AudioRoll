@@ -70,13 +70,35 @@ int main(int argc, char** argv) {
         {0.05, 0.50, 45, 100, 1, 1, 0, 48},  // Track 1 melodic
         {0.02, 0.25, 36, 120, 9, 2, 0, 48},  // Track 2 drum (ch 9)
     };
-    const auto synth = synthesizeMidi(midi, 44100, true);
-    ok &= check(synth.stems.size() == 3, "synthesizeMidi produces one stem per active track");
+    auto synth = synthesizeMidi(midi, 44100);
+    ok &= check(synth.stems.size() == 3 && !synth.stems[0].mono, "synthesizeMidi lists one stem per track, unrendered");
+    {
+        LoadedSound plain;
+        plain.kind = MediaKind::Midi;
+        plain.rate = synth.rate;
+        plain.pcm = synth.pcm;
+        plain.midi = std::make_shared<const MidiFile>(midi);
+        plain.midiScale = synth.scale;
+        plain.midiStems = synth.stems;
+        auto sources = buildSpatialSources(plain, SpatialPreset::StageArc);
+        ok &= check(sources.size() == 3 && needsStems(sources), "unrendered instruments are still listed and placed");
+        sources[1].position.azimuthDeg = 77;
+        renderMissingStems(plain, sources);
+        ok &= check(!needsStems(sources) && sources[0].frames == synth.pcm.size() / 2 &&
+                        near(sources[1].position.azimuthDeg, 77.0),
+                    "rendering the instruments later keeps where they were moved to");
+    }
+    const std::atomic<bool> cancelled{true};
+    ok &= check(synthesizeMidi(midi, 44100, &cancelled).pcm.empty() &&
+                    synthesizeMidiStems(midi, 44100, 1.0, &cancelled).empty(),
+                "a cancelled synthesis returns nothing");
+    synth.stems = synthesizeMidiStems(midi, synth.rate, synth.scale);
+    ok &= check(synth.stems.size() == 3, "synthesizeMidiStems produces one stem per active track");
     if (synth.stems.size() == 3) {
         ok &= check(synth.stems[0].name == "Lead" && !synth.stems[0].percussion, "track 0 stem metadata");
         ok &= check(synth.stems[1].name == "Bass" && !synth.stems[1].percussion, "track 1 stem metadata");
         ok &= check(synth.stems[2].name == "Drums" && synth.stems[2].percussion, "track 2 drum stem flagged");
-        ok &= check(synth.stems[0].mono.size() == synth.pcm.size() / 2, "stem frame count matches stereo PCM");
+        ok &= check(synth.stems[0].mono->size() == synth.pcm.size() / 2, "stem frame count matches stereo PCM");
     }
 
     // 3. Build spatial sources from MIDI stems and 5.1 decoded audio.

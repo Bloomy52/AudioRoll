@@ -141,6 +141,16 @@ int main(int argc, char** argv) {
                         std::abs(double(loaded.midiPlan->notes[0].start) / loaded.rate - 0.1) < 0.01,
                     "loads companion MIDI sidecar with .roll midi offset");
         ok &= check(loaded.rollHints.rules.size() == 1, "loads companion .roll sidecar");
+        {
+            const std::atomic<bool> cancelled{true};
+            bool stopped = false;
+            try {
+                audioroll::gui::loadSound(lib.scenes[0].entries[0], 0, nullptr, 0, &cancelled);
+            } catch (const audioroll::Error& error) {
+                stopped = std::string(error.what()).find("cancelled") != std::string::npos;
+            }
+            ok &= check(stopped, "a cancelled load stops instead of returning a sound");
+        }
 
         // 3b. Loop metadata that overshoots the audio, AIFF loops, and a LOOPSTART tag with no end.
         {
