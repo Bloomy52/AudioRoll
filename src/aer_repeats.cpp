@@ -23,6 +23,18 @@ struct Repeat {
     float likeness;
 };
 
+// Sums in lanes, which the compiler can vectorise; it may not reorder a plain running sum of floats.
+float dot(const float* a, const float* b, std::size_t count) {
+    constexpr std::size_t width = 16;
+    static_assert(phrase * spectrumKeys % width == 0);
+    std::array<float, width> sums{};
+    for (std::size_t i = 0; i < count; i += width)
+        for (std::size_t w = 0; w < width; ++w) sums[w] += a[i + w] * b[i + w];
+    float sum = 0;
+    for (const auto part : sums) sum += part;
+    return sum;
+}
+
 }
 
 bool poolRepeats(const Heard& heard, const std::atomic<bool>* cancel, UnitMap& note, UnitMap& strike) {
@@ -51,10 +63,8 @@ bool poolRepeats(const Heard& heard, const std::atomic<bool>* cancel, UnitMap& n
             const auto end = std::min(likeness.size(), from + reach);
             for (auto other = from > reach ? from - reach : 0; other < end; ++other) {
                 if (other + phrase / 2 > from && from + phrase / 2 > other) continue;
-                float sum = 0;
-                for (std::size_t i = 0; i < phrase * spectrumKeys; ++i)
-                    sum += summary[from * spectrumKeys + i] * summary[other * spectrumKeys + i];
-                likeness[other] = sum / float(phrase);
+                likeness[other] = dot(&summary[from * spectrumKeys], &summary[other * spectrumKeys],
+                                      phrase * spectrumKeys) / float(phrase);
             }
             for (std::size_t found = 0; found < most; ++found) {
                 const auto best = std::size_t(std::max_element(likeness.begin(), likeness.end()) - likeness.begin());

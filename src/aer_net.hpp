@@ -36,7 +36,19 @@ struct Net {
             const auto from = shape[layer], to = shape[layer + 1];
             const float* bias = w + from * to;
             for (int o = 0; o < to; ++o) b[std::size_t(o)] = bias[o];
-            for (int i = 0; i < from; ++i, w += to) {
+            int i = 0;
+            // Eight inputs per sweep over the outputs, so each output is loaded and stored an eighth as often. The
+            // additions happen in the same order as one input at a time, so the sums are the same.
+            for (; i + 8 <= from; i += 8, w += 8 * to) {
+                const float* x = &a[std::size_t(i)];
+                const float x0 = x[0], x1 = x[1], x2 = x[2], x3 = x[3], x4 = x[4], x5 = x[5], x6 = x[6], x7 = x[7];
+                const float *w0 = w, *w1 = w + to, *w2 = w + 2 * to, *w3 = w + 3 * to;
+                const float *w4 = w + 4 * to, *w5 = w + 5 * to, *w6 = w + 6 * to, *w7 = w + 7 * to;
+                for (int o = 0; o < to; ++o)
+                    b[std::size_t(o)] = b[std::size_t(o)] + x0 * w0[o] + x1 * w1[o] + x2 * w2[o] + x3 * w3[o] +
+                                        x4 * w4[o] + x5 * w5[o] + x6 * w6[o] + x7 * w7[o];
+            }
+            for (; i < from; ++i, w += to) {
                 const auto x = a[std::size_t(i)];
                 if (x == 0) continue;
                 for (int o = 0; o < to; ++o) b[std::size_t(o)] += x * w[o];

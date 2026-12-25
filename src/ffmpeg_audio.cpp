@@ -6,6 +6,7 @@
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -42,6 +43,25 @@ void quietProcess(QProcess& process) {
 #else
     Q_UNUSED(process)
 #endif
+}
+
+constexpr int cancelPollMs = 50;
+
+bool isCancelled(const std::atomic<bool>* cancel) { return cancel && cancel->load(); }
+
+// Whether the process ended well in time. One that did not, or whose caller lost interest, is killed.
+bool finishes(QProcess& process, int timeoutMs, const std::atomic<bool>* cancel) {
+    QElapsedTimer waited;
+    waited.start();
+    while (!process.waitForFinished(cancelPollMs)) {
+        if (process.state() == QProcess::NotRunning) break;
+        if (!isCancelled(cancel) && waited.elapsed() < timeoutMs) continue;
+        process.kill();
+        process.waitForFinished(500);
+        return false;
+    }
+    return process.error() != QProcess::FailedToStart && process.exitStatus() == QProcess::NormalExit &&
+           process.exitCode() == 0;
 }
 
 QString findTool(const char* envVar, const QString& baseName, const QString& siblingOf = {}) {
@@ -82,20 +102,14 @@ std::optional<std::uint64_t> parseUnsignedTag(const QJsonObject& tags, std::init
 }
 
 std::optional<SampleLoop> probeLoopTags(const QString& ffprobe, const QString& filePath, std::uint32_t totalFrames,
-                                      unsigned audioTrack) {
+                                      unsigned audioTrack, const std::atomic<bool>* cancel) {
     if (ffprobe.isEmpty() || totalFrames == 0) return std::nullopt;
     QProcess process;
     quietProcess(process);
     const QString streamSpec = QStringLiteral("a:%1").arg(audioTrack);
     process.start(ffprobe, {"-v", "quiet", "-print_format", "json", "-show_streams", "-show_format",
                             "-select_streams", streamSpec, filePath});
-    if (!process.waitForFinished(5000) || process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0) {
-        if (process.state() != QProcess::NotRunning) {
-            process.kill();
-            process.waitForFinished(500);
-        }
-        return std::nullopt;
-    }
+    if (!finishes(process, 5000, cancel)) return std::nullopt;
     const auto doc = QJsonDocument::fromJson(process.readAllStandardOutput());
     if (!doc.isObject()) return std::nullopt;
     const auto root = doc.object();
@@ -146,7 +160,7 @@ QString findFfprobeExecutable() {
     return findTool("AUDIOROLL_FFPROBE", QStringLiteral("ffprobe"), findFfmpegExecutable());
 }
 
-std::vector<AudioTrackInfo> probeAudioTracks(const std::filesystem::path& path) {
+std::vector<AudioTrackInfo> probeAudioTracks(const std::filesystem::path& path, const std::atomic<bool>* cancel) {
     std::vector<AudioTrackInfo> result;
     const QString ffprobe = findFfprobeExecutable();
     if (ffprobe.isEmpty()) return result;
@@ -156,13 +170,7 @@ std::vector<AudioTrackInfo> probeAudioTracks(const std::filesystem::path& path) 
     QProcess process;
     quietProcess(process);
     process.start(ffprobe, {"-v", "quiet", "-print_format", "json", "-show_streams", "-select_streams", "a", filePath});
-    if (!process.waitForFinished(5000) || process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0) {
-        if (process.state() != QProcess::NotRunning) {
-            process.kill();
-            process.waitForFinished(500);
-        }
-        return result;
-    }
+    if (!finishes(process, 5000, cancel)) return result;
 
     const auto doc = QJsonDocument::fromJson(process.readAllStandardOutput());
     if (!doc.isObject()) return result;
@@ -269,7 +277,12 @@ DecodedAudio parseFfmpegWavStream(const std::vector<std::uint8_t>& bytes) {
     return result;
 }
 
-DecodedAudio decodeAudioWithFfmpeg(const std::filesystem::path& path, unsigned audioTrack) {
+DecodedAudio decodeAudioWithFfmpeg(const std::filesystem::path& path, unsigned audioTrack,
+                                   const std::atomic<bool>* cancel) {
+    const auto checkCancelled = [&] {
+        if (isCancelled(cancel)) throw Error("cancelled", 0, "loading was cancelled");
+    };
+    checkCancelled();
     const QString ffmpeg = findFfmpegExecutable();
     if (ffmpeg.isEmpty()) {
         throw Error("ffmpeg_missing", 0,
@@ -282,7 +295,8 @@ DecodedAudio decodeAudioWithFfmpeg(const std::filesystem::path& path, unsigned a
         throw Error("open_failed", 0, "audio file does not exist");
     }
 
-    auto tracks = probeAudioTracks(path);
+    auto tracks = probeAudioTracks(path, cancel);
+    checkCancelled();
     if (!tracks.empty() && audioTrack >= tracks.size()) {
         throw Error("missing_audio_track", 0, "the selected audio track does not exist in this file");
     }
@@ -299,7 +313,12 @@ DecodedAudio decodeAudioWithFfmpeg(const std::filesystem::path& path, unsigned a
     std::vector<std::uint8_t> wavBytes;
     QByteArray stderrBytes;
     while (process.state() != QProcess::NotRunning) {
-        process.waitForReadyRead(100);
+        process.waitForReadyRead(cancelPollMs);
+        if (isCancelled(cancel)) {
+            process.kill();
+            process.waitForFinished(500);
+            checkCancelled();
+        }
         const QByteArray out = process.readAllStandardOutput();
         if (!out.isEmpty()) {
             const auto* ptr = reinterpret_cast<const std::uint8_t*>(out.constData());
@@ -331,8 +350,9 @@ DecodedAudio decodeAudioWithFfmpeg(const std::filesystem::path& path, unsigned a
     decoded.loop = readWavLoop(path, decoded.frames);
     if (!decoded.loop) decoded.loop = readAiffLoop(path, decoded.frames);
     if (!decoded.loop) {
-        decoded.loop = probeLoopTags(findFfprobeExecutable(), filePath, decoded.frames, audioTrack);
+        decoded.loop = probeLoopTags(findFfprobeExecutable(), filePath, decoded.frames, audioTrack, cancel);
     }
+    checkCancelled();
     return decoded;
 }
 

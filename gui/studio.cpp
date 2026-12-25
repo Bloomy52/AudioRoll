@@ -150,6 +150,8 @@ Studio::~Studio() {
         if (made.cancel) made.cancel->store(true);
     }
     if (cancelRetrack_) cancelRetrack_->store(true);
+    if (cancelLoad_) cancelLoad_->store(true);
+    if (cancelStems_) cancelStems_->store(true);
     teardownAudio();
     if (audioTrace_) audioTrace_->dump();
 }
@@ -245,7 +247,16 @@ void Studio::setBusy(int delta, const QString& text) {
     emit busyChanged();
 }
 
+// Abandons the load under way, if any, so its ffmpeg does not go on using the processor for nothing.
+void Studio::cancelLoad() {
+    ++loadToken_;
+    if (cancelLoad_) cancelLoad_->store(true);
+    cancelLoad_.reset();
+}
+
 void Studio::clearCurrent() {
+    if (cancelStems_) cancelStems_->store(true);
+    cancelStems_.reset();
     vocalStart_ = vocalEnd_ = -1;
     trimSource_.reset();
     trimmed_.reset();
@@ -337,7 +348,7 @@ void Studio::attachMidi(const QUrl& url) {
 
 void Studio::install(std::shared_ptr<const MediaLibrary> library) {
     clearCurrent();
-    ++loadToken_;
+    cancelLoad();
     pending_ = -1;
     library_ = std::move(library);
     scene_ = 0;
@@ -782,7 +793,9 @@ void Studio::retrackAsync() {
 
 void Studio::loadAsync(const MediaEntry& entry, unsigned pair, bool switchingStream, bool switchingTrack,
                        std::shared_ptr<const DecodedAudio> cachedDecoded, unsigned audioTrack) {
-    const auto token = ++loadToken_;
+    cancelLoad();
+    const auto token = loadToken_;
+    const auto cancel = cancelLoad_ = std::make_shared<std::atomic<bool>>(false);
     const QString label = switchingTrack ? tr("Extracting audio track…")
                           : switchingStream ? tr("Switching channels…")
                           : (isVideoExtension(entry.path) ? tr("Extracting audio from %1…").arg(currentName_)
@@ -795,9 +808,12 @@ void Studio::loadAsync(const MediaEntry& entry, unsigned pair, bool switchingStr
         setBusy(-1);
         finishLoad(outcome, token, switchingStream, switchingTrack);
     });
-    watcher->setFuture(QtConcurrent::run([entry, pair, cachedDecoded, audioTrack]() -> LoadOutcome {
+    watcher->setFuture(QtConcurrent::run([entry, pair, cachedDecoded, audioTrack, cancel,
+                                          withStems = usingSpatial()]() -> LoadOutcome {
         try {
-            return {std::make_shared<LoadedSound>(loadSound(entry, pair, cachedDecoded, audioTrack)), {}};
+            return {std::make_shared<LoadedSound>(
+                        loadSound(entry, pair, cachedDecoded, audioTrack, cancel.get(), withStems)),
+                    {}};
         } catch (const std::exception& error) {
             return {nullptr, describe(error)};
         }
@@ -868,8 +884,11 @@ void Studio::finishLoad(const LoadOutcome& outcome, std::uint64_t token, bool sw
 void Studio::startAudio() {
     teardownAudio();
     if (!current_ || current_->pcm.empty()) return;
-    if (usingSpatial()) {
-        if (spatialSources_.empty()) spatialSources_ = buildSpatialSources(*current_, spatialSettings_.preset, spatialOriginalMix());
+    if (usingSpatial() && spatialSources_.empty())
+        spatialSources_ = buildSpatialSources(*current_, spatialSettings_.preset, spatialOriginalMix());
+    if (usingSpatial() && needsStems(spatialSources_)) {
+        renderStemsAsync(); // Plays in stereo until they are there.
+    } else if (usingSpatial()) {
         auto engine = std::make_unique<SpatialAudioEngine>();
         engine->setRepeat(repeat_);
         engine->setGain(playbackGain());
@@ -898,6 +917,40 @@ void Studio::startAudio() {
         if (audioTrace_ && sink_ && device_) audioTrace_->record(*sink_, *device_, state, true);
         if (playing_ && state == QAudio::StoppedState && sink_ && sink_->error() != QAudio::NoError) playbackFailed();
     });
+}
+
+void Studio::restartAudio() {
+    const auto seconds = position();
+    const auto resume = playing_;
+    startAudio();
+    seek(seconds);
+    if (resume) play();
+}
+
+void Studio::renderStemsAsync() {
+    if (cancelStems_ || !current_ || !current_->midi) return;
+    const auto cancel = cancelStems_ = std::make_shared<std::atomic<bool>>(false);
+    setBusy(+1, tr("Preparing spatial audio…"));
+    auto* watcher = new QFutureWatcher<std::vector<MidiStem>>(this);
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, cancel] {
+        watcher->deleteLater();
+        setBusy(-1);
+        if (cancel != cancelStems_) return; // Another file was selected.
+        cancelStems_.reset();
+        const auto stems = watcher->result();
+        if (!stems.empty()) attachStems(spatialSources_, stems);
+        if (!usingSpatial()) return;
+        if (needsStems(spatialSources_)) report(tr("Spatial audio could not be prepared; using stereo playback"), true);
+        else restartAudio();
+    });
+    watcher->setFuture(QtConcurrent::run([midi = current_->midi, rate = current_->rate, scale = current_->midiScale,
+                                          cancel]() -> std::vector<MidiStem> {
+        try {
+            return synthesizeMidiStems(*midi, rate, scale, cancel.get());
+        } catch (const std::exception&) {
+            return {};
+        }
+    }));
 }
 
 bool Studio::startSink() {
@@ -1197,13 +1250,7 @@ void Studio::setSpatialEnabled(bool enabled) {
     spatialEnabled_ = enabled;
     QSettings().setValue("SpatialAudio/enabled", enabled);
     emit spatialChanged();
-    if (current_) {
-        const auto seconds = position();
-        const auto resume = playing_;
-        startAudio();
-        seek(seconds);
-        if (resume) play();
-    }
+    if (current_) restartAudio();
 }
 
 void Studio::pushSpatialPositions() {
@@ -1488,7 +1535,7 @@ void Studio::exportVideo(const QUrl& target, int width, int height, int fps, con
         report(tr("Video export failed: %1").arg(error), true);
         return;
     }
-    setBusy(+1, tr("Rendering video…"));
+    setBusy(+1, tr("Preparing video…"));
     emit videoChanged();
 }
 

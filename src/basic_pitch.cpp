@@ -1,11 +1,14 @@
 #include "basic_pitch.hpp"
 
+#include "aer_internal.hpp"
 #include "analysis_dsp.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <limits>
+#include <numeric>
+#include <span>
 
 namespace audioroll::basic_pitch {
 
@@ -60,38 +63,58 @@ std::vector<float> resampleSingleChannel(const std::vector<std::int16_t>& stereo
         return mono;
     }
 
-    const double ratio = double(rate) / double(sampleRate);
     const double cutoff = std::min(1.0, double(sampleRate) / double(rate)) * 0.92;
     constexpr int halfCrossings = 8;
     const int halfTaps = int(std::ceil(halfCrossings / cutoff));
 
-    for (std::size_t i = 0; i < outTotal; ++i) {
-        const double center = double(i) * ratio;
-        const auto base = std::ptrdiff_t(std::floor(center));
-        double sum = 0.0;
+    // Where an output sample falls between two input samples repeats every `phases` outputs (at 44.1 kHz it never
+    // varies), so the windowed-sinc weights are worked out once per phase. Taps are padded to whole lanes.
+    constexpr std::size_t width = 8;
+    const std::size_t phases = sampleRate / std::gcd(std::size_t(rate), std::size_t(sampleRate));
+    const std::size_t taps = (std::size_t(2 * halfTaps + 1) + width - 1) / width * width;
+    std::vector<float> weights(phases * taps, 0.0f);
+    for (std::size_t phase = 0; phase < phases; ++phase) {
+        const double fraction = double(phase * rate % sampleRate) / double(sampleRate);
+        std::vector<double> row(taps, 0.0);
         double weightSum = 0.0;
         for (int tap = -halfTaps; tap <= halfTaps; ++tap) {
-            const double x = double(base + tap) - center;
-            const double u = x * cutoff;
+            const double u = (double(tap) - fraction) * cutoff;
             if (std::abs(u) >= double(halfCrossings)) continue;
             const double sinc = std::abs(u) < 1e-8 ? 1.0 : std::sin(pi * u) / (pi * u);
             const double win = 0.5 + 0.5 * std::cos(pi * u / double(halfCrossings));
-            const double w = sinc * win;
-            sum += w * double(readSample(base + tap));
-            weightSum += w;
+            row[std::size_t(tap + halfTaps)] = sinc * win;
+            weightSum += sinc * win;
         }
-        mono[i] = weightSum > 1e-12 ? float(sum / weightSum) : 0.0f;
+        for (std::size_t i = 0; i < taps; ++i) weights[phase * taps + i] = float(row[i] / weightSum);
+    }
+
+    // The channel with room either side, so the sums below need no bounds checks.
+    const std::size_t inputs = (outTotal ? (outTotal - 1) * std::size_t(rate) / sampleRate : 0) + taps + 1;
+    std::vector<float> input(inputs);
+    for (std::size_t i = 0; i < inputs; ++i) input[i] = readSample(std::ptrdiff_t(i) - halfTaps);
+
+    for (std::size_t i = 0; i < outTotal; ++i) {
+        const float* in = &input[i * std::size_t(rate) / sampleRate];
+        const float* weight = &weights[i % phases * taps];
+        std::array<float, width> sums{};
+        for (std::size_t tap = 0; tap < taps; tap += width)
+            for (std::size_t w = 0; w < width; ++w) sums[w] += weight[tap + w] * in[tap + w];
+        float sum = 0.0f;
+        for (const float part : sums) sum += part;
+        mono[i] = sum;
     }
     return mono;
 }
 
 // Computes stereo balance (0 hard left .. 255 hard right) from the real PCM L/R energy at active cells.
 // Needed because Basic Pitch normalizes each channel internally, so a panned clean tone gets similar model
-// activations on both sides.
+// activations on both sides. The grids are different readings of the same audio, with the same rows and hop, so each
+// row's spectrum serves all of them.
 void estimateStereoBalance(const std::vector<std::int16_t>& stereo, unsigned rate,
                            std::optional<SampleLoop> loop, const std::atomic<bool>* cancel,
-                           Spectrogram& grid) {
-    if (grid.rows == 0 || stereo.size() < 2) return;
+                           std::span<std::optional<Spectrogram>> grids) {
+    const auto rows = grids.front()->rows;
+    if (rows == 0 || stereo.size() < 2) return;
     Pcm pcm{stereo};
     if (loop && loop->end >= pcm.frames && loop->start < pcm.frames) pcm.loopStart = loop->start;
 
@@ -113,19 +136,16 @@ void estimateStereoBalance(const std::vector<std::int16_t>& stereo, unsigned rat
         keyBins[std::size_t(k)] = {lo, hi};
     }
 
-    const auto hopFrames = std::max<std::size_t>(1, std::size_t(std::lround(rate * grid.hop)));
-    std::vector<Complex> z(size);
-    for (std::size_t row = 0; row < grid.rows; ++row) {
-        if (cancel && cancel->load()) return;
+    const auto hopFrames = std::max<std::size_t>(1, std::size_t(std::lround(rate * grids.front()->hop)));
+    aer::parallelFor(rows, 64, cancel, [&](std::size_t row) {
+        thread_local std::vector<Complex> z;
         const auto base = row * spectrumKeys;
+        std::array<bool, spectrumKeys> lit{};
         bool any = false;
-        for (int k = 0; k < spectrumKeys; ++k) {
-            if (grid.level[base + std::size_t(k)] > 0) {
-                any = true;
-                break;
-            }
-        }
-        if (!any) continue;
+        for (const auto& grid : grids)
+            for (std::size_t k = 0; k < spectrumKeys; ++k)
+                if (grid->level[base + k] > 0) lit[k] = any = true;
+        if (!any) return;
 
         z.assign(size, Complex(0, 0));
         const auto centre = row * hopFrames;
@@ -140,7 +160,7 @@ void estimateStereoBalance(const std::vector<std::int16_t>& stereo, unsigned rat
         fft.run(z.data());
 
         for (int k = 0; k < spectrumKeys; ++k) {
-            if (grid.level[base + std::size_t(k)] == 0) continue;
+            if (!lit[std::size_t(k)]) continue;
             const auto [lo, hi] = keyBins[std::size_t(k)];
             float left = 0, right = 0;
             for (std::size_t bin = lo; bin <= hi; ++bin) {
@@ -151,10 +171,11 @@ void estimateStereoBalance(const std::vector<std::int16_t>& stereo, unsigned rat
                 right += dr * dr + di * di;
             }
             const auto l = std::sqrt(left), r = std::sqrt(right);
-            grid.balance[base + std::size_t(k)] =
-                std::uint8_t(l + r > 0 ? std::lround(255.0f * r / (l + r)) : 128);
+            const auto balance = std::uint8_t(l + r > 0 ? std::lround(255.0f * r / (l + r)) : 128);
+            for (auto& grid : grids)
+                if (grid->level[base + std::size_t(k)] > 0) grid->balance[base + std::size_t(k)] = balance;
         }
-    }
+    });
 }
 
 bool inferChannel(const std::vector<float>& mono, const std::atomic<bool>* cancel, ChannelActivations& out) {
@@ -690,7 +711,7 @@ Spectrogram analyze(const std::vector<std::int16_t>& stereo, unsigned rate,
         contourData = combinedContour.data();
     }
 
-    // Turns note activations into a drawn grid: bridges tiny dips, drops flecks, sets levels, ribbons and balance.
+    // Turns note activations into a drawn grid: bridges tiny dips, drops flecks, sets levels and ribbons.
     const auto build = [&](const std::vector<float>& probs) -> std::optional<Spectrogram> {
         Spectrogram out;
         out.hop = grid.hop;
@@ -742,26 +763,31 @@ Spectrogram analyze(const std::vector<std::int16_t>& stereo, unsigned rate,
 
         out.contours = detail::extractContours(contourData, nFrames, out);
         if (cancel && cancel->load()) return std::nullopt;
-        estimateStereoBalance(stereo, rate, loop, cancel, out);
-        if (cancel && cancel->load()) return std::nullopt;
         audioroll::detail::chooseRange(out, StreamAnalysis::Detailed, cancel);
         if (cancel && cancel->load()) return std::nullopt;
         return out;
     };
 
-    auto standard = build(probMat);
-    if (!standard) return {};
     // The melody line is traced from the same activations three times, for a typical, a low and a high lead voice.
-    // Each trace works on its own copy (a few MB) so none depends on another's result.
+    // Each trace works on its own copy (a few MB) so none depends on another's result, and all are drawn at once.
     constexpr float voices[3] = {55.0f, 48.0f, 58.0f}; // Standard (G3), low (C3), high (A#3): lowest voiced note.
-    std::optional<Spectrogram> traced[3];
-    for (int v = 0; v < 3; ++v) {
-        std::vector<float> line = v == 2 ? std::move(probMat) : probMat;
-        detail::trackMelody(line.data(), onsetMat.data(), standard->rows, spectrumKeys, voices[v]);
-        if (cancel && cancel->load()) return {};
-        traced[v] = build(line);
-        if (!traced[v]) return {};
-    }
+    std::array<std::optional<Spectrogram>, 4> grids; // The standard one, then one per voice.
+    aer::parallelFor(grids.size(), 1, cancel, [&](std::size_t which) {
+        if (which == 0) {
+            grids[0] = build(probMat);
+            return;
+        }
+        auto line = probMat;
+        detail::trackMelody(line.data(), onsetMat.data(), grid.rows, spectrumKeys, voices[which - 1]);
+        if (cancel && cancel->load()) return;
+        grids[which] = build(line);
+    });
+    for (const auto& drawn : grids)
+        if (!drawn) return {};
+    estimateStereoBalance(stereo, rate, loop, cancel, grids);
+    if (cancel && cancel->load()) return {};
+    auto& standard = grids[0];
+    const auto traced = std::span(grids).subspan(1);
 
     // One keyboard for all of them, so switching between them never moves the keys.
     int first = standard->firstKey, last = standard->lastKey;

@@ -220,12 +220,9 @@ std::vector<SpatialSource> buildSpatialSources(const LoadedSound& sound, Spatial
                 src.name = QString::fromStdString(stem.name);
                 src.color = trackColor(stem.track);
                 src.percussion = stem.percussion;
-                src.samples = stem.mono.data();
-                src.frames = stem.mono.size();
-                src.stride = 1;
-                src.offset = 0;
                 sources.push_back(std::move(src));
             }
+            attachStems(sources, sound.midiStems);
             positionMidiSources(sources, preset);
             for (auto& src : sources) src.layoutPosition = src.position;
             return sources;
@@ -246,6 +243,22 @@ std::vector<SpatialSource> buildSpatialSources(const LoadedSound& sound, Spatial
         addChannelSources(sources, sound.pcm.data(), sound.pcm.size() / 2, 2, 0, preset, originalMix, true);
     }
     return sources;
+}
+
+bool needsStems(const std::vector<SpatialSource>& sources) {
+    return std::any_of(sources.begin(), sources.end(), [](const auto& s) { return !s.samples; });
+}
+
+void attachStems(std::vector<SpatialSource>& sources, const std::vector<MidiStem>& stems) {
+    for (auto& src : sources) {
+        const auto stem = std::find_if(stems.begin(), stems.end(), [&](const auto& s) { return s.track == src.id; });
+        if (stem == stems.end() || !stem->mono) continue;
+        src.stem = stem->mono;
+        src.samples = src.stem->data();
+        src.frames = src.stem->size();
+        src.stride = 1;
+        src.offset = 0;
+    }
 }
 
 void applySpatialPreset(std::vector<SpatialSource>& sources, MediaKind kind, SpatialPreset preset) {
@@ -298,7 +311,8 @@ std::uint64_t SpatialAudioEngine::position() const noexcept { return 0; }
 double SpatialAudioEngine::audibleFrame() const noexcept { return 0.0; }
 double SpatialAudioEngine::guard() const noexcept { return 1.0; }
 bool SpatialAudioEngine::renderOffline(const LoadedSound&, const std::vector<SpatialSource>&,
-                                       const SpatialSettings&, double, std::vector<std::int16_t>&, QString& error) {
+                                       const SpatialSettings&, double, std::vector<std::int16_t>&, QString& error,
+                                       const std::atomic<bool>*) {
     error = QStringLiteral("Spatial audio rendering requires macOS AVFoundation.");
     return false;
 }

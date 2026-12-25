@@ -5,6 +5,7 @@
 #include <QString>
 #include <QStringList>
 
+#include <atomic>
 #include <memory>
 #include <thread>
 
@@ -37,7 +38,8 @@ struct VideoSettings {
 // rendered much slower or faster than it plays. Frames go to ffmpeg's standard input as raw NV12 converted on the
 // GPU (or RGBA where required, such as ProRes or backends without R8), and the sound goes in as a raw PCM file;
 // ffmpeg encodes and muxes. Frames are drawn on the GUI thread in short slices, so the window stays responsive and a
-// cancel takes effect at once. A writer thread owns ffmpeg and feeds it from a short queue, pacing the drawing.
+// cancel takes effect at once. A writer thread first readies what takes a while (finding an encoder that works,
+// rendering spatial audio), then owns ffmpeg and feeds it from a short queue, pacing the drawing.
 class VideoExporter : public QObject {
     Q_OBJECT
 
@@ -63,9 +65,11 @@ public:
     static bool isAudioCodecSupportedInContainer(AudioCodec audio, VideoContainer container);
     static bool validateSettings(const VideoSettings& settings, QString& error);
 
+    // Both run ffmpeg to find out. Setting `cancel` stops that at once, and nothing is picked.
     static QString pickVideoEncoder(const QString& ffmpeg, VideoCodec codec, HardwareAccel accel,
-                                    bool& isHardware, QString& error);
-    static QString pickAudioEncoder(const QString& ffmpeg, AudioCodec codec, QString& error);
+                                    bool& isHardware, QString& error, const std::atomic<bool>* cancel = nullptr);
+    static QString pickAudioEncoder(const QString& ffmpeg, AudioCodec codec, QString& error,
+                                    const std::atomic<bool>* cancel = nullptr);
     static bool hasHardwareEncoder(const QString& ffmpeg, VideoCodec codec);
     static QStringList buildFfmpegArgs(const VideoSettings& settings, const QString& videoEncoder,
                                        const QString& audioEncoder, bool nv12Input, unsigned audioRate,
@@ -74,6 +78,7 @@ public:
     bool running() const { return running_; }
     QString path() const { return path_; }
 
+    // False when it is plain at once that this cannot be filmed; later failures come through finished().
     bool start(Studio& studio, const QString& path, const VideoSettings& settings, QString& error);
     void cancel() { abort({}); }
     void abort(const QString& reason);
@@ -85,7 +90,10 @@ signals:
 private:
     struct Queue;
     struct Outcome;
+    struct Job;
 
+    // Both on the writer thread. prepare() returns whether filming can begin.
+    static bool prepare(Job& job, Queue& queue, Outcome& outcome);
     static Outcome runFfmpeg(Queue& queue, const QString& program, const QStringList& arguments);
     void pump();
     bool renderNext();
@@ -99,7 +107,7 @@ private:
     std::unique_ptr<QTemporaryFile> audio_;
     std::shared_ptr<const LoadedSound> sound_;
     VideoSettings settings_;
-    QString path_, partPath_, chosenVideoEncoder_, chosenAudioEncoder_;
+    QString path_, partPath_;
     QString failure_;
     bool running_ = false, stopping_ = false, failed_ = false;
     long long frame_ = 0, totalFrames_ = 0;

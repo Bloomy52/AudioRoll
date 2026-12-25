@@ -23,6 +23,7 @@
 #include <qt_windows.h>
 #endif
 
+#include <atomic>
 #include <cmath>
 #include <condition_variable>
 #include <deque>
@@ -55,9 +56,18 @@ bool replaceFile(const QString& from, const QString& to) {
     return false;
 }
 
-bool runs(QProcess& process, const QString& program, const QStringList& arguments) {
+bool isCancelled(const std::atomic<bool>* cancel) { return cancel && cancel->load(); }
+
+bool runs(QProcess& process, const QString& program, const QStringList& arguments, const std::atomic<bool>* cancel) {
+    constexpr int pollMs = 50, timeoutMs = 8000;
+    if (isCancelled(cancel)) return false;
+    QElapsedTimer waited;
+    waited.start();
     process.start(program, arguments);
-    if (process.waitForFinished(8000)) return process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0;
+    while (!isCancelled(cancel) && waited.elapsed() < timeoutMs) {
+        if (process.waitForFinished(pollMs)) return process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0;
+        if (process.state() == QProcess::NotRunning) return false; // It never started.
+    }
     process.kill();
     process.waitForFinished(1000);
     return false;
@@ -87,7 +97,8 @@ QString probePixFmtFor(const QString& name) {
     return QStringLiteral("yuv420p");
 }
 
-bool probeVideoEncoder(const QString& ffmpeg, const QString& listing, const QString& name) {
+bool probeVideoEncoder(const QString& ffmpeg, const QString& listing, const QString& name,
+                       const std::atomic<bool>* cancel = nullptr) {
     if (!listing.contains(QRegularExpression(QStringLiteral(R"(\s%1\s)").arg(QRegularExpression::escape(name))))) {
         return false;
     }
@@ -109,14 +120,15 @@ bool probeVideoEncoder(const QString& ffmpeg, const QString& listing, const QStr
         args << "-pix_fmt" << probePixFmtFor(name);
     }
     args << "-c:v" << name << "-f" << "null" << "-";
-    const bool ok = runs(probe, ffmpeg, args);
+    const bool ok = runs(probe, ffmpeg, args, cancel);
+    if (!ok && isCancelled(cancel)) return false; // Says nothing about the encoder, so it is not remembered.
 
     std::lock_guard lock(cache.mutex);
     if (cache.ffmpegPath == ffmpeg) cache.tested[name] = ok;
     return ok;
 }
 
-QString encoderListing(const QString& ffmpeg) {
+QString encoderListing(const QString& ffmpeg, const std::atomic<bool>* cancel = nullptr) {
     if (ffmpeg.isEmpty()) return {};
     auto& cache = encoderCache();
     {
@@ -125,7 +137,7 @@ QString encoderListing(const QString& ffmpeg) {
     }
     QProcess process;
     quiet(process);
-    if (!runs(process, ffmpeg, {"-hide_banner", "-encoders"})) return {};
+    if (!runs(process, ffmpeg, {"-hide_banner", "-encoders"}, cancel)) return {};
     const auto listing = QString::fromUtf8(process.readAllStandardOutput());
     std::lock_guard lock(cache.mutex);
     cache.ffmpegPath = ffmpeg;
@@ -207,7 +219,8 @@ struct VideoExporter::Queue {
     std::mutex mutex;
     std::condition_variable changed;
     std::deque<QByteArray> frames;
-    bool closed = false, cancelled = false;
+    bool closed = false;
+    std::atomic<bool> cancelled{false}; // Set under the mutex, so no waiter misses it.
 
     bool waitForRoom(std::size_t limit, qint64 ms) {
         std::unique_lock lock(mutex);
@@ -226,10 +239,7 @@ struct VideoExporter::Queue {
         { const std::lock_guard lock(mutex); cancelled = true; }
         changed.notify_all();
     }
-    bool isCancelled() {
-        const std::lock_guard lock(mutex);
-        return cancelled;
-    }
+    bool isCancelled() const { return cancelled; }
     QByteArray next() {
         QByteArray frame;
         {
@@ -248,7 +258,54 @@ struct VideoExporter::Outcome {
     bool started = false;
     int exitCode = -1;
     QString log;
+    QString error; // Why it never got as far as ffmpeg.
+    QString videoEncoder, audioEncoder;
 };
+
+// Copies of all the writer thread needs, so the window may change meanwhile.
+struct VideoExporter::Job {
+    VideoSettings settings;
+    QString program, audioPath, partPath;
+    bool nv12 = false;
+    std::shared_ptr<const LoadedSound> sound;
+    bool spatial = false;
+    std::vector<SpatialSource> sources;
+    SpatialSettings spatialSettings;
+};
+
+bool VideoExporter::prepare(Job& job, Queue& queue, Outcome& outcome) {
+    bool isHardware = false;
+    outcome.videoEncoder =
+        pickVideoEncoder(job.program, job.settings.videoCodec, job.settings.hardwareAccel, isHardware, outcome.error,
+                         &queue.cancelled);
+    if (outcome.videoEncoder.isEmpty() || queue.isCancelled()) return false;
+    outcome.audioEncoder = pickAudioEncoder(job.program, job.settings.audioCodec, outcome.error, &queue.cancelled);
+    if (outcome.audioEncoder.isEmpty() || queue.isCancelled()) return false;
+
+    const auto& sound = *job.sound;
+    std::vector<std::int16_t> leveled;
+    if (job.spatial) {
+        renderMissingStems(sound, job.sources);
+        QString error;
+        if (!SpatialAudioEngine::renderOffline(sound, job.sources, job.spatialSettings, sound.clipGain, leveled, error,
+                                               &queue.cancelled)) {
+            outcome.error = tr("spatial audio render failed: %1").arg(error);
+            return false;
+        }
+    } else if (sound.clipGain != 1.0) {
+        leveled.reserve(sound.pcm.size());
+        for (const auto sample : sound.pcm) leveled.push_back(scaleTo16(sample, sound.clipGain));
+    }
+    const auto& pcm = leveled.empty() ? sound.pcm : leveled;
+    const auto bytes = qint64(pcm.size() * sizeof(std::int16_t));
+    QFile audio(job.audioPath);
+    if (!audio.open(QIODevice::WriteOnly) || audio.write(reinterpret_cast<const char*>(pcm.data()), bytes) != bytes ||
+        !audio.flush()) {
+        outcome.error = tr("could not write the audio to a temporary file: %1").arg(audio.errorString());
+        return false;
+    }
+    return !queue.isCancelled();
+}
 
 VideoExporter::Outcome VideoExporter::runFfmpeg(Queue& queue, const QString& program, const QStringList& arguments) {
     Outcome outcome;
@@ -456,9 +513,9 @@ bool VideoExporter::validateSettings(const VideoSettings& settings, QString& err
 }
 
 QString VideoExporter::pickVideoEncoder(const QString& ffmpeg, VideoCodec codec, HardwareAccel accel,
-                                        bool& isHardware, QString& error) {
+                                        bool& isHardware, QString& error, const std::atomic<bool>* cancel) {
     isHardware = false;
-    const auto listing = encoderListing(ffmpeg);
+    const auto listing = encoderListing(ffmpeg, cancel);
     if (listing.isEmpty()) {
         error = tr("could not query ffmpeg encoders");
         return {};
@@ -483,7 +540,8 @@ QString VideoExporter::pickVideoEncoder(const QString& ffmpeg, VideoCodec codec,
     }
 
     for (const auto& name : candidates) {
-        if (probeVideoEncoder(ffmpeg, listing, name)) {
+        if (isCancelled(cancel)) break;
+        if (probeVideoEncoder(ffmpeg, listing, name, cancel)) {
             isHardware = isHardwareEncoderName(name);
             return name;
         }
@@ -497,8 +555,9 @@ QString VideoExporter::pickVideoEncoder(const QString& ffmpeg, VideoCodec codec,
     return {};
 }
 
-QString VideoExporter::pickAudioEncoder(const QString& ffmpeg, AudioCodec codec, QString& error) {
-    const auto listing = encoderListing(ffmpeg);
+QString VideoExporter::pickAudioEncoder(const QString& ffmpeg, AudioCodec codec, QString& error,
+                                        const std::atomic<bool>* cancel) {
+    const auto listing = encoderListing(ffmpeg, cancel);
     if (listing.isEmpty()) {
         error = tr("could not query ffmpeg encoders");
         return {};
@@ -603,12 +662,6 @@ bool VideoExporter::start(Studio& studio, const QString& path, const VideoSettin
         return false;
     }
 
-    bool isHardware = false;
-    const auto videoEncoder = pickVideoEncoder(program, settings.videoCodec, settings.hardwareAccel, isHardware, error);
-    if (videoEncoder.isEmpty()) return false;
-    const auto audioEncoder = pickAudioEncoder(program, settings.audioCodec, error);
-    if (audioEncoder.isEmpty()) return false;
-
     auto scene = std::make_unique<OffscreenScene>(engine_, settings.size);
     const auto percussion = QSettings().value(QStringLiteral("StreamStage/showPercussion"), true).toBool();
     const auto contours = QSettings().value(QStringLiteral("StreamStage/showContours"), true).toBool();
@@ -627,34 +680,26 @@ bool VideoExporter::start(Studio& studio, const QString& path, const VideoSettin
     path_ = path;
     partPath_ = path + QStringLiteral(".part");
     auto audio = std::make_unique<QTemporaryFile>(QDir::temp().filePath(QStringLiteral("audioroll-audio-XXXXXX.pcm")));
-    std::vector<std::int16_t> leveled;
-    if (studio.usingSpatial() && !studio.spatialSourceList().empty()) {
-        QString spatialErr;
-        if (!SpatialAudioEngine::renderOffline(*sound, studio.spatialSourceList(), studio.spatialSettings(),
-                                               sound->clipGain, leveled, spatialErr)) {
-            error = tr("spatial audio render failed: %1").arg(spatialErr);
-            return false;
-        }
-    } else if (sound->clipGain != 1.0) {
-        leveled.reserve(sound->pcm.size());
-        for (const auto sample : sound->pcm) leveled.push_back(scaleTo16(sample, sound->clipGain));
-    }
-    const auto& pcm = leveled.empty() ? sound->pcm : leveled;
-    const auto bytes = qint64(pcm.size() * sizeof(std::int16_t));
-    if (!audio->open() || audio->write(reinterpret_cast<const char*>(pcm.data()), bytes) != bytes) {
+    if (!audio->open()) {
         error = tr("could not write the audio to a temporary file: %1").arg(audio->errorString());
         return false;
     }
-    audio->close();
+    audio->close(); // The writer thread fills it, by name.
 
-    const auto arguments = buildFfmpegArgs(settings, videoEncoder, audioEncoder, nv12, sound->rate,
-                                           audio->fileName(), partPath_);
+    Job job;
+    job.settings = settings;
+    job.program = program;
+    job.audioPath = audio->fileName();
+    job.partPath = partPath_;
+    job.nv12 = nv12;
+    job.sound = sound;
+    job.spatial = studio.usingSpatial() && !studio.spatialSourceList().empty();
+    if (job.spatial) job.sources = studio.spatialSourceList();
+    job.spatialSettings = studio.spatialSettings();
 
     QFile::remove(partPath_);
     sound_ = sound;
     settings_ = settings;
-    chosenVideoEncoder_ = videoEncoder;
-    chosenAudioEncoder_ = audioEncoder;
     scene_ = std::move(scene);
     audio_ = std::move(audio);
     queue_ = std::make_shared<Queue>();
@@ -664,11 +709,25 @@ bool VideoExporter::start(Studio& studio, const QString& path, const VideoSettin
     const auto seconds = double(sound->pcm.size() / 2) / sound->rate;
     totalFrames_ = std::max<long long>(1, std::llround(std::ceil(seconds * settings.fps)));
     running_ = true;
-    writer_ = std::thread([this, queue = queue_, program, arguments] {
-        auto outcome = runFfmpeg(*queue, program, arguments);
+    writer_ = std::thread([this, queue = queue_, job = std::move(job)]() mutable {
+        Outcome outcome;
+        bool prepared = false;
+        try {
+            prepared = prepare(job, *queue, outcome);
+        } catch (const std::exception& failure) {
+            outcome.error = QString::fromUtf8(failure.what());
+        }
+        if (prepared) {
+            const auto arguments = buildFfmpegArgs(job.settings, outcome.videoEncoder, outcome.audioEncoder, job.nv12,
+                                                   job.sound->rate, job.audioPath, job.partPath);
+            QMetaObject::invokeMethod(this, &VideoExporter::pump, Qt::QueuedConnection);
+            auto ran = runFfmpeg(*queue, job.program, arguments);
+            ran.videoEncoder = outcome.videoEncoder;
+            ran.audioEncoder = outcome.audioEncoder;
+            outcome = std::move(ran);
+        }
         QMetaObject::invokeMethod(this, [this, outcome = std::move(outcome)] { settle(outcome); }, Qt::QueuedConnection);
     });
-    QMetaObject::invokeMethod(this, &VideoExporter::pump, Qt::QueuedConnection);
     return true;
 }
 
@@ -723,7 +782,7 @@ void VideoExporter::settle(const Outcome& outcome) {
     }
     if (!outcome.started) {
         QFile::remove(partPath_);
-        finish(false, tr("ffmpeg could not be started"));
+        finish(false, !outcome.error.isEmpty() ? outcome.error : tr("ffmpeg could not be started"));
         return;
     }
     if (outcome.exitCode != 0) {
@@ -741,7 +800,7 @@ void VideoExporter::settle(const Outcome& outcome) {
                      .arg(settings_.fps)
                      .arg(settings_.size.width())
                      .arg(settings_.size.height())
-                     .arg(chosenVideoEncoder_, chosenAudioEncoder_));
+                     .arg(outcome.videoEncoder, outcome.audioEncoder));
 }
 
 void VideoExporter::finish(bool ok, const QString& message) {
