@@ -72,6 +72,31 @@ struct Pcm {
         if (loopStart >= frames) return frames;
         return loopStart + (frame - frames) % (frames - loopStart);
     }
+
+    // The frames around `centre` under a window, left in the real part and right in the imaginary part: one transform
+    // gives both spectra.
+    void read(std::size_t centre, const std::vector<float>& taper, std::vector<Complex>& z) const {
+        const auto size = taper.size(), half = size / 2;
+        z.resize(size);
+        if (centre >= half && centre + (size - half) <= frames) {
+            // Wholly inside the audio, as nearly every window is: a plain loop the compiler can vectorise.
+            const auto* in = stereo.data() + 2 * (centre - half);
+            auto* out = reinterpret_cast<float*>(z.data());
+            const auto* weight = taper.data();
+            for (std::size_t i = 0; i < size; ++i) {
+                out[2 * i] = weight[i] * float(in[2 * i]);
+                out[2 * i + 1] = weight[i] * float(in[2 * i + 1]);
+            }
+            return;
+        }
+        std::fill(z.begin(), z.end(), Complex(0, 0));
+        for (std::size_t i = 0; i < size; ++i) {
+            if (centre + i < half) continue;
+            const auto frame = at(centre + i - half);
+            if (frame >= frames) continue;
+            z[i] = Complex(taper[i] * float(stereo[2 * frame]), taper[i] * float(stereo[2 * frame + 1]));
+        }
+    }
 };
 
 }

@@ -112,16 +112,7 @@ struct Scratch {
 // `right` (indexed from the band's first key). Amplitudes are scaled alike, so two windows can be compared.
 void listen(const Window& window, int keys, const Pcm& pcm, std::size_t centre,
             std::vector<Complex>& z, float* leftOut, float* rightOut) {
-    z.assign(window.size, Complex(0, 0));
-    const auto half = window.size / 2;
-    // Left in the real part and right in the imaginary part: one transform gives both spectra.
-    for (std::size_t i = 0; i < window.size; ++i) {
-        const auto at = centre + i;
-        if (at < half) continue;
-        const auto frame = pcm.at(at - half);
-        if (frame >= pcm.frames) continue;
-        z[i] = Complex(window.taper[i] * float(pcm.stereo[2 * frame]), window.taper[i] * float(pcm.stereo[2 * frame + 1]));
-    }
+    pcm.read(centre, window.taper, z);
     window.fft->run(z.data());
 
     const auto power = [&](std::size_t bin, float& left, float& right) {
