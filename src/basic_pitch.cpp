@@ -6,6 +6,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <numeric>
 
 namespace audioroll::basic_pitch {
 
@@ -60,27 +61,45 @@ std::vector<float> resampleSingleChannel(const std::vector<std::int16_t>& stereo
         return mono;
     }
 
-    const double ratio = double(rate) / double(sampleRate);
     const double cutoff = std::min(1.0, double(sampleRate) / double(rate)) * 0.92;
     constexpr int halfCrossings = 8;
     const int halfTaps = int(std::ceil(halfCrossings / cutoff));
 
-    for (std::size_t i = 0; i < outTotal; ++i) {
-        const double center = double(i) * ratio;
-        const auto base = std::ptrdiff_t(std::floor(center));
-        double sum = 0.0;
+    // Where an output sample falls between two input samples repeats every `phases` outputs (at 44.1 kHz it never
+    // varies), so the windowed-sinc weights are worked out once per phase. Taps are padded to whole lanes.
+    constexpr std::size_t width = 8;
+    const std::size_t phases = sampleRate / std::gcd(std::size_t(rate), std::size_t(sampleRate));
+    const std::size_t taps = (std::size_t(2 * halfTaps + 1) + width - 1) / width * width;
+    std::vector<float> weights(phases * taps, 0.0f);
+    for (std::size_t phase = 0; phase < phases; ++phase) {
+        const double fraction = double(phase * rate % sampleRate) / double(sampleRate);
+        std::vector<double> row(taps, 0.0);
         double weightSum = 0.0;
         for (int tap = -halfTaps; tap <= halfTaps; ++tap) {
-            const double x = double(base + tap) - center;
-            const double u = x * cutoff;
+            const double u = (double(tap) - fraction) * cutoff;
             if (std::abs(u) >= double(halfCrossings)) continue;
             const double sinc = std::abs(u) < 1e-8 ? 1.0 : std::sin(pi * u) / (pi * u);
             const double win = 0.5 + 0.5 * std::cos(pi * u / double(halfCrossings));
-            const double w = sinc * win;
-            sum += w * double(readSample(base + tap));
-            weightSum += w;
+            row[std::size_t(tap + halfTaps)] = sinc * win;
+            weightSum += sinc * win;
         }
-        mono[i] = weightSum > 1e-12 ? float(sum / weightSum) : 0.0f;
+        for (std::size_t i = 0; i < taps; ++i) weights[phase * taps + i] = float(row[i] / weightSum);
+    }
+
+    // The channel with room either side, so the sums below need no bounds checks.
+    const std::size_t inputs = (outTotal ? (outTotal - 1) * std::size_t(rate) / sampleRate : 0) + taps + 1;
+    std::vector<float> input(inputs);
+    for (std::size_t i = 0; i < inputs; ++i) input[i] = readSample(std::ptrdiff_t(i) - halfTaps);
+
+    for (std::size_t i = 0; i < outTotal; ++i) {
+        const float* in = &input[i * std::size_t(rate) / sampleRate];
+        const float* weight = &weights[i % phases * taps];
+        std::array<float, width> sums{};
+        for (std::size_t tap = 0; tap < taps; tap += width)
+            for (std::size_t w = 0; w < width; ++w) sums[w] += weight[tap + w] * in[tap + w];
+        float sum = 0.0f;
+        for (const float part : sums) sum += part;
+        mono[i] = sum;
     }
     return mono;
 }
