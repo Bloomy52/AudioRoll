@@ -9,12 +9,44 @@
 #include <cstdint>
 #include <vector>
 
+#ifdef __APPLE__
+#include <Accelerate/Accelerate.h>
+#include <memory>
+#include <type_traits>
+#endif
+
 namespace audioroll {
 
 using Complex = std::complex<float>;
 
 constexpr double pi = 3.14159265358979323846;
 
+#ifdef __APPLE__
+// A forward FFT of a power-of-two size, by Accelerate: several times faster than the portable one below. One setup may
+// be used from many threads at once.
+class Fft {
+public:
+    explicit Fft(std::size_t size) : size_(size) {
+        while ((std::size_t(1) << log_) < size) ++log_;
+        setup_.reset(vDSP_create_fftsetup(log_, kFFTRadix2), vDSP_destroy_fftsetup);
+    }
+
+    void run(Complex* data) const {
+        thread_local std::vector<float> real, imag;
+        if (real.size() < size_) real.resize(size_), imag.resize(size_);
+        const DSPSplitComplex split{real.data(), imag.data()};
+        auto* interleaved = reinterpret_cast<DSPComplex*>(data);
+        vDSP_ctoz(interleaved, 2, &split, 1, size_);
+        vDSP_fft_zip(setup_.get(), &split, 1, log_, FFT_FORWARD);
+        vDSP_ztoc(&split, 1, interleaved, 2, size_);
+    }
+
+private:
+    std::size_t size_;
+    vDSP_Length log_ = 0;
+    std::shared_ptr<std::remove_pointer_t<FFTSetup>> setup_;
+};
+#else
 // Radix-2 FFT. Not the fastest there is, but spread over every core it is quick enough for a whole stream.
 class Fft {
 public:
@@ -57,6 +89,7 @@ private:
     std::vector<Complex> twiddle_;
     std::vector<std::size_t> reverse_;
 };
+#endif
 
 // The audio being analysed, as windows read it. Before the start is silence. Past the end, a stream that loops to its
 // end carries on at its loop start, as playback does when it repeats, so the rows before the seam hear what follows

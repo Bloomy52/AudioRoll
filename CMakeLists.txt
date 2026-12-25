@@ -32,6 +32,9 @@ add_library(audioroll-core STATIC
 target_include_directories(audioroll-core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_compile_features(audioroll-core PUBLIC cxx_std_20)
 target_link_libraries(audioroll-core PUBLIC Qt6::Core)
+if(APPLE)
+    target_link_libraries(audioroll-core PUBLIC "-framework Accelerate") # The analyses' FFT.
+endif()
 
 # Basic Pitch (CoreML note detection) is a build-from-source option. It is off by default, so the released builds do not
 # include it; see the README for how to turn it on.
