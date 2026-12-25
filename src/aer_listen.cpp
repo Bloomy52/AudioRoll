@@ -112,15 +112,8 @@ struct Window {
     // Left and right power at every bin below Nyquist, around `centre` (a frame index).
     void run(const Pcm& pcm, std::size_t centre, std::vector<Complex>& z, std::vector<float>& left,
              std::vector<float>& right) const {
-        z.assign(size, Complex(0, 0));
+        pcm.read(centre, taper, z);
         const auto half = size / 2;
-        for (std::size_t i = 0; i < size; ++i) {
-            const auto at = centre + i;
-            if (at < half) continue;
-            const auto frame = pcm.at(at - half);
-            if (frame >= pcm.frames) continue;
-            z[i] = Complex(taper[i] * float(pcm.stereo[2 * frame]), taper[i] * float(pcm.stereo[2 * frame + 1]));
-        }
         fft.run(z.data());
         left.resize(half);
         right.resize(half);
