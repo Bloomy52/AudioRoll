@@ -5,6 +5,7 @@
 #include <QString>
 #include <QStringList>
 
+#include <atomic>
 #include <memory>
 #include <thread>
 
@@ -64,9 +65,11 @@ public:
     static bool isAudioCodecSupportedInContainer(AudioCodec audio, VideoContainer container);
     static bool validateSettings(const VideoSettings& settings, QString& error);
 
+    // Both run ffmpeg to find out. Setting `cancel` stops that at once, and nothing is picked.
     static QString pickVideoEncoder(const QString& ffmpeg, VideoCodec codec, HardwareAccel accel,
-                                    bool& isHardware, QString& error);
-    static QString pickAudioEncoder(const QString& ffmpeg, AudioCodec codec, QString& error);
+                                    bool& isHardware, QString& error, const std::atomic<bool>* cancel = nullptr);
+    static QString pickAudioEncoder(const QString& ffmpeg, AudioCodec codec, QString& error,
+                                    const std::atomic<bool>* cancel = nullptr);
     static bool hasHardwareEncoder(const QString& ffmpeg, VideoCodec codec);
     static QStringList buildFfmpegArgs(const VideoSettings& settings, const QString& videoEncoder,
                                        const QString& audioEncoder, bool nv12Input, unsigned audioRate,

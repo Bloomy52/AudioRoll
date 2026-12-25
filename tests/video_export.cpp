@@ -1,8 +1,14 @@
 #include "videoexporter.hpp"
 
 #include <QCoreApplication>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QTemporaryDir>
 
+#include <atomic>
+#include <chrono>
 #include <iostream>
+#include <thread>
 
 namespace {
 
@@ -121,6 +127,45 @@ int main(int argc, char** argv) {
         const auto aac = VideoExporter::pickAudioEncoder(ffmpeg, AudioCodec::Aac, err);
         ok &= check(!aac.isEmpty(), "AAC audio encoder is found");
     }
+
+#ifdef Q_OS_UNIX
+    // 5. Cancelling interrupts an encoder check that hangs, and does not write that encoder off.
+    {
+        QTemporaryDir folder;
+        const auto stuck = folder.filePath("ffmpeg");
+        const auto flag = folder.filePath("works");
+        QFile script(stuck);
+        ok &= check(script.open(QIODevice::WriteOnly), "writes a stand-in ffmpeg");
+        script.write("#!/bin/sh\n"
+                     "case \"$*\" in *-encoders*) echo ' V..... libx264 H.264'; exit 0;; esac\n"
+                     "[ -e \"$(dirname \"$0\")/works\" ] && exit 0\n"
+                     "exec sleep 30\n");
+        script.close();
+        script.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+
+        std::atomic<bool> cancel{false};
+        std::thread canceller([&] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            cancel = true;
+        });
+        bool isHw = false;
+        QString err;
+        QElapsedTimer took;
+        took.start();
+        const auto none =
+            VideoExporter::pickVideoEncoder(stuck, VideoCodec::H264, HardwareAccel::Software, isHw, err, &cancel);
+        const auto ms = took.elapsed();
+        canceller.join();
+        ok &= check(none.isEmpty() && ms >= 250 && ms < 4000, "cancelling stops a hanging encoder check promptly");
+
+        QFile works(flag);
+        ok &= check(works.open(QIODevice::WriteOnly), "lets the stand-in work");
+        works.close();
+        ok &= check(VideoExporter::pickVideoEncoder(stuck, VideoCodec::H264, HardwareAccel::Software, isHw, err) ==
+                        QLatin1String("libx264"),
+                    "a cancelled check is made again the next time");
+    }
+#endif
 
     std::cout << (ok ? "video-export ok\n" : "video-export FAILED\n");
     return ok ? 0 : 1;

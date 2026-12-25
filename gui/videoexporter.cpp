@@ -56,9 +56,18 @@ bool replaceFile(const QString& from, const QString& to) {
     return false;
 }
 
-bool runs(QProcess& process, const QString& program, const QStringList& arguments) {
+bool isCancelled(const std::atomic<bool>* cancel) { return cancel && cancel->load(); }
+
+bool runs(QProcess& process, const QString& program, const QStringList& arguments, const std::atomic<bool>* cancel) {
+    constexpr int pollMs = 50, timeoutMs = 8000;
+    if (isCancelled(cancel)) return false;
+    QElapsedTimer waited;
+    waited.start();
     process.start(program, arguments);
-    if (process.waitForFinished(8000)) return process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0;
+    while (!isCancelled(cancel) && waited.elapsed() < timeoutMs) {
+        if (process.waitForFinished(pollMs)) return process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0;
+        if (process.state() == QProcess::NotRunning) return false; // It never started.
+    }
     process.kill();
     process.waitForFinished(1000);
     return false;
@@ -88,7 +97,8 @@ QString probePixFmtFor(const QString& name) {
     return QStringLiteral("yuv420p");
 }
 
-bool probeVideoEncoder(const QString& ffmpeg, const QString& listing, const QString& name) {
+bool probeVideoEncoder(const QString& ffmpeg, const QString& listing, const QString& name,
+                       const std::atomic<bool>* cancel = nullptr) {
     if (!listing.contains(QRegularExpression(QStringLiteral(R"(\s%1\s)").arg(QRegularExpression::escape(name))))) {
         return false;
     }
@@ -110,14 +120,15 @@ bool probeVideoEncoder(const QString& ffmpeg, const QString& listing, const QStr
         args << "-pix_fmt" << probePixFmtFor(name);
     }
     args << "-c:v" << name << "-f" << "null" << "-";
-    const bool ok = runs(probe, ffmpeg, args);
+    const bool ok = runs(probe, ffmpeg, args, cancel);
+    if (!ok && isCancelled(cancel)) return false; // Says nothing about the encoder, so it is not remembered.
 
     std::lock_guard lock(cache.mutex);
     if (cache.ffmpegPath == ffmpeg) cache.tested[name] = ok;
     return ok;
 }
 
-QString encoderListing(const QString& ffmpeg) {
+QString encoderListing(const QString& ffmpeg, const std::atomic<bool>* cancel = nullptr) {
     if (ffmpeg.isEmpty()) return {};
     auto& cache = encoderCache();
     {
@@ -126,7 +137,7 @@ QString encoderListing(const QString& ffmpeg) {
     }
     QProcess process;
     quiet(process);
-    if (!runs(process, ffmpeg, {"-hide_banner", "-encoders"})) return {};
+    if (!runs(process, ffmpeg, {"-hide_banner", "-encoders"}, cancel)) return {};
     const auto listing = QString::fromUtf8(process.readAllStandardOutput());
     std::lock_guard lock(cache.mutex);
     cache.ffmpegPath = ffmpeg;
@@ -265,9 +276,10 @@ struct VideoExporter::Job {
 bool VideoExporter::prepare(Job& job, Queue& queue, Outcome& outcome) {
     bool isHardware = false;
     outcome.videoEncoder =
-        pickVideoEncoder(job.program, job.settings.videoCodec, job.settings.hardwareAccel, isHardware, outcome.error);
+        pickVideoEncoder(job.program, job.settings.videoCodec, job.settings.hardwareAccel, isHardware, outcome.error,
+                         &queue.cancelled);
     if (outcome.videoEncoder.isEmpty() || queue.isCancelled()) return false;
-    outcome.audioEncoder = pickAudioEncoder(job.program, job.settings.audioCodec, outcome.error);
+    outcome.audioEncoder = pickAudioEncoder(job.program, job.settings.audioCodec, outcome.error, &queue.cancelled);
     if (outcome.audioEncoder.isEmpty() || queue.isCancelled()) return false;
 
     const auto& sound = *job.sound;
@@ -501,9 +513,9 @@ bool VideoExporter::validateSettings(const VideoSettings& settings, QString& err
 }
 
 QString VideoExporter::pickVideoEncoder(const QString& ffmpeg, VideoCodec codec, HardwareAccel accel,
-                                        bool& isHardware, QString& error) {
+                                        bool& isHardware, QString& error, const std::atomic<bool>* cancel) {
     isHardware = false;
-    const auto listing = encoderListing(ffmpeg);
+    const auto listing = encoderListing(ffmpeg, cancel);
     if (listing.isEmpty()) {
         error = tr("could not query ffmpeg encoders");
         return {};
@@ -528,7 +540,8 @@ QString VideoExporter::pickVideoEncoder(const QString& ffmpeg, VideoCodec codec,
     }
 
     for (const auto& name : candidates) {
-        if (probeVideoEncoder(ffmpeg, listing, name)) {
+        if (isCancelled(cancel)) break;
+        if (probeVideoEncoder(ffmpeg, listing, name, cancel)) {
             isHardware = isHardwareEncoderName(name);
             return name;
         }
@@ -542,8 +555,9 @@ QString VideoExporter::pickVideoEncoder(const QString& ffmpeg, VideoCodec codec,
     return {};
 }
 
-QString VideoExporter::pickAudioEncoder(const QString& ffmpeg, AudioCodec codec, QString& error) {
-    const auto listing = encoderListing(ffmpeg);
+QString VideoExporter::pickAudioEncoder(const QString& ffmpeg, AudioCodec codec, QString& error,
+                                        const std::atomic<bool>* cancel) {
+    const auto listing = encoderListing(ffmpeg, cancel);
     if (listing.isEmpty()) {
         error = tr("could not query ffmpeg encoders");
         return {};
