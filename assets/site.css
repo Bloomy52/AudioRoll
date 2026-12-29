@@ -1,0 +1,212 @@
+/* Colours keep their names from gui/qml/Theme.qml. */
+:root {
+  --bg: #0a0818;
+  --bg-deep: #070612;
+  --ink: #101a52;
+  --surface: #1c2a78;
+  --control: #2c3f9e;
+  --control-hi: #3a51bd;
+  --fg: #e4e8ff;
+  --fg-dim: #b4bef0;
+  --marigold: #ffd15c;   /* the main button, nothing else */
+  --coral: #ff8a75;
+  --aqua: #6fe3d4;
+  --mint: #7ee8b0;
+  /* The roll's note colours live in roll.js. */
+
+  --edge: max(clamp(1.25rem, 5vw, 5rem), (100vw - 84rem) / 2);   /* page margin; centres the content on wide screens */
+}
+
+@font-face { font-family: "Bricolage Grotesque"; font-weight: 700; font-display: swap; src: url("fonts/BricolageGrotesque-Bold.ttf"); }
+@font-face { font-family: "Figtree"; font-weight: 400; font-display: swap; src: url("fonts/Figtree-Regular.ttf"); }
+@font-face { font-family: "Figtree"; font-weight: 600; font-display: swap; src: url("fonts/Figtree-SemiBold.ttf"); }
+
+*, *::before, *::after { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--ink);
+  color: var(--fg);
+  font: 400 1.0625rem/1.55 "Figtree", system-ui, sans-serif;
+}
+h1, h2, h3 { margin: 0; font-family: "Bricolage Grotesque", system-ui, sans-serif; font-weight: 700; text-wrap: balance; }
+p { margin: 0; }
+a { color: inherit; text-underline-offset: 0.2em; }
+:focus-visible { outline: 3px solid var(--fg); outline-offset: 3px; border-radius: 6px; }
+
+/* ---------- Hero ---------- */
+.stage {
+  --keys: clamp(84px, 17svh, 168px);   /* keyboard height, also read by roll.js */
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  min-height: 100svh;
+  padding-bottom: var(--keys);
+  overflow: hidden;
+  background: linear-gradient(var(--bg-deep), var(--bg));
+}
+.roll { position: absolute; inset: 0; z-index: -2; width: 100%; height: 100%; }
+
+.bar { display: flex; align-items: center; justify-content: space-between; padding: 1.25rem var(--edge) 2rem; }
+.stage .bar { background: linear-gradient(var(--bg-deep) 45%, transparent); }
+.brand { display: flex; align-items: center; gap: 0.6rem; font-weight: 600; font-size: 1.1875rem; text-decoration: none; }
+.bar nav { display: flex; gap: 1.5rem; }
+.bar nav a { padding: 0.5rem 0; text-decoration: none; }
+.bar nav a:hover { text-decoration: underline; }
+
+.hero { position: relative; width: min(47rem, 100%); margin: auto 0; padding: 0 var(--edge) 4rem; box-sizing: content-box; max-width: calc(100% - 2 * var(--edge)); }
+/* Soft shade so notes dim as they pass behind the words. */
+.hero::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: -1rem 0 2.5rem -6rem;
+  background: var(--bg-deep);
+  opacity: 0.86;
+  filter: blur(30px);
+}
+.hero h1 { font-size: clamp(2.25rem, 5.4vw, 4.75rem); line-height: 1; letter-spacing: -0.025em; }
+.lede { max-width: 32rem; margin-top: 1.5rem; font-size: clamp(1.0625rem, 1.5vw, 1.25rem); }
+.needs { max-width: 32rem; margin-top: 1.25rem; font-size: 0.9375rem; color: var(--fg-dim); }
+
+/* ---------- Buttons ---------- */
+.actions { display: flex; flex-wrap: wrap; gap: 0.75rem; margin-top: 2rem; reading-flow: flex-visual; }
+.button {
+  padding: 0.8rem 1.4rem;
+  border: 2px solid var(--control-hi);
+  border-radius: 999px;
+  background: var(--ink);
+  color: var(--fg);
+  font-weight: 600;
+  text-align: center;
+  text-decoration: none;
+}
+.button:hover { background: var(--control); }
+.button:focus-visible { border-radius: 999px; }
+.download, .main { border-color: var(--marigold); background: var(--marigold); color: var(--bg); }
+.download:hover, .main:hover { background: color-mix(in srgb, var(--marigold), white 25%); }
+
+.pause {
+  position: absolute;
+  right: var(--edge);
+  bottom: calc(var(--keys) + 1rem);
+  padding: 0.4rem 0.9rem;
+  border: 1px solid var(--control-hi);
+  border-radius: 999px;
+  background: var(--bg);
+  color: var(--fg-dim);
+  font: inherit;
+  font-size: 0.875rem;
+  cursor: pointer;
+}
+.pause:hover { color: var(--fg); }
+.pause[hidden] { display: none; }
+
+/* Phones, upright or sideways: a Mac download is no use here, so the demo leads. */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+  .demo { order: -1; border-color: var(--marigold); background: var(--marigold); color: var(--bg); }
+  .demo:hover { background: color-mix(in srgb, var(--marigold), white 25%); }
+  .download { border-color: var(--control-hi); background: var(--ink); color: var(--fg); }
+  .download:hover { background: var(--control); }
+}
+@media (max-width: 640px) {
+  /* Words at the top, open air below for the notes. */
+  .hero { margin-top: 0; padding-bottom: 8rem; }
+  .hero::before { inset: -1rem -2rem 6rem; }
+  .button { width: 100%; }
+}
+
+/* ---------- Page sections ---------- */
+.wrap { padding-inline: var(--edge); }
+h2 { max-width: 22ch; font-size: clamp(1.875rem, 3.6vw, 3rem); line-height: 1.08; letter-spacing: -0.02em; text-wrap: balance; }
+h3 { font-size: clamp(1.375rem, 2vw, 1.75rem); line-height: 1.15; letter-spacing: -0.01em; }
+.intro { max-width: 40rem; margin-top: 1rem; font-size: 1.125rem; color: var(--fg-dim); }
+
+.shot { display: block; width: 100%; height: auto; border-radius: 14px; }
+/* Placeholders are striped so they can't be mistaken for finished pictures. */
+.placeholder {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  aspect-ratio: 4 / 3;
+  padding: 1rem;
+  border: 2px dashed var(--control-hi);
+  background: repeating-linear-gradient(135deg, var(--bg) 0 18px, #14112b 18px 36px);
+  color: var(--fg-dim);
+  text-align: center;
+}
+.placeholder b { color: var(--fg); }
+.placeholder.wide { aspect-ratio: 16 / 9; }
+
+.footage, .modes, .features, .get { padding-block: clamp(4rem, 9vw, 7.5rem); }
+.footage .shot { margin-top: 2.5rem; }
+
+.modes { background: var(--surface); }
+.modes .intro { color: var(--fg); }
+.columns { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2.25rem; margin-top: 3rem; }
+.columns h3 { margin-bottom: 1rem; font-size: clamp(1.75rem, 2.6vw, 2.25rem); color: var(--mode); }
+.columns .placeholder { border-color: var(--mode); }
+.columns p { margin-top: 1.1rem; }
+.columns strong { color: var(--mode); }
+.fast { --mode: var(--coral); }
+.detailed { --mode: var(--aqua); }
+.aer { --mode: var(--mint); }
+
+.feature { display: grid; grid-template-columns: 5fr 7fr; gap: clamp(2rem, 5vw, 5rem); align-items: center; margin-top: 3.5rem; }
+.feature .placeholder { aspect-ratio: 16 / 10; }
+.features p { max-width: 34rem; margin-top: 0.75rem; }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: clamp(2rem, 5vw, 5rem); margin-top: 4.5rem; }
+
+.try { padding-block: clamp(3.5rem, 7vw, 6rem); background: var(--coral); color: var(--bg); }
+.try .wrap { display: grid; grid-template-columns: 1fr 1fr; gap: clamp(2rem, 5vw, 5rem); align-items: center; }
+.try p { max-width: 34rem; margin-block: 1.25rem 2rem; font-size: 1.125rem; }
+.try .button { display: inline-block; border-color: var(--ink); }
+.try .button:hover { background: var(--surface); }
+.try :focus-visible { outline-color: var(--bg); }
+.try .placeholder { border-color: var(--ink); }
+
+.get { display: grid; grid-template-columns: 5fr 7fr; gap: clamp(2.5rem, 6vw, 6rem); }
+.get-lead p { margin-top: 1rem; }
+.get .button { display: inline-block; margin-top: 1.75rem; padding: 1rem 2rem; font-size: 1.1875rem; }
+.later { color: var(--fg-dim); }
+.steps { display: grid; gap: 2.25rem; margin: 0; padding: 0; list-style: none; counter-reset: step; }
+.steps li { position: relative; min-width: 0; padding-left: 3.75rem; counter-increment: step; }
+.steps li::before {
+  content: counter(step);
+  position: absolute;
+  left: 0;
+  top: -0.3rem;
+  display: grid;
+  place-content: center;
+  width: 2.5rem;
+  height: 2.5rem;
+  border-radius: 8px;
+  background: var(--aqua);
+  color: var(--bg);
+  font-weight: 600;
+}
+.steps p { margin-top: 0.5rem; }
+
+code { font-family: ui-monospace, Menlo, monospace; font-size: 0.9375em; overflow-wrap: anywhere; }
+.command { display: flex; align-items: center; justify-content: space-between; gap: 1rem; max-width: 36rem; margin-top: 1rem; padding: 0.6rem 0.6rem 0.6rem 1.1rem; border-radius: 10px; background: var(--bg); }
+.command code { font-size: 0.875rem; }
+.copy { flex: none; padding: 0.4rem 0.9rem; border: 0; border-radius: 6px; background: var(--control); color: var(--fg); font: inherit; font-size: 0.9375rem; font-weight: 600; cursor: pointer; }
+.copy:hover { background: var(--control-hi); }
+.copy[hidden] { display: none; }
+
+.foot { padding-block: 2.5rem; background: var(--bg); color: var(--fg-dim); }
+.foot .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 1rem 2rem; }
+.foot nav { display: flex; flex-wrap: wrap; gap: 0.5rem 1.5rem; }
+
+/* ---------- Support and privacy ---------- */
+.page { box-sizing: content-box; max-width: 42rem; min-height: 60svh; padding: 2rem var(--edge) 6rem; }
+.page h1 { font-size: clamp(2.25rem, 5vw, 3.5rem); line-height: 1.05; letter-spacing: -0.025em; }
+.page h2 { max-width: none; margin-top: 3rem; font-size: 1.5rem; letter-spacing: -0.01em; }
+.page p { margin-top: 1rem; }
+[aria-current="page"] { font-weight: 600; }
+
+@media (max-width: 800px) {
+  .columns, .feature, .pair, .try .wrap, .get { grid-template-columns: minmax(0, 1fr); }
+  .columns { gap: 3.5rem; }
+  .feature { gap: 1.5rem; }
+}
