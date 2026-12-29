@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AudioRoll: a falling piano roll for any song</title>
+  <meta name="description" content="AudioRoll is a Mac app that turns audio, video and MIDI files into a falling piano roll.">
+  <meta name="theme-color" content="#0a0818">
+  <link rel="icon" href="assets/img/icon.png">
+  <link rel="preload" href="assets/fonts/BricolageGrotesque-Bold.ttf" as="font" type="font/ttf" crossorigin>
+  <link rel="stylesheet" href="assets/site.css">
+  <script src="assets/roll.js" defer></script>
+  <script src="assets/copy.js" defer></script>
+</head>
+<body>
+
+<main>
+<!-- ============ HERO ============ -->
+<div class="stage">
+  <!-- The roll is drawn here by assets/roll.js. It is decoration, so screen readers skip it. -->
+  <canvas class="roll" aria-hidden="true"></canvas>
+
+  <header class="bar">
+    <a class="brand" href="./">
+      <img src="assets/img/icon.png" alt="" width="40" height="40">
+      AudioRoll
+    </a>
+    <nav aria-label="Main">
+      <a href="support/">Support</a>
+      <a href="https://github.com/Bloomy52/AudioRoll">GitHub</a>
+    </nav>
+  </header>
+
+  <div class="hero">
+    <!-- COPY: headline -->
+    <h1>Because apparently listening to music wasn’t enough.</h1>
+
+    <!-- COPY: what it is -->
+    <p class="lede">AudioRoll listens to a song, works out (mostly) which notes were played, and drops them onto a keyboard.</p>
+
+    <!-- On phones the demo button moves first and becomes the marigold one. See "Buttons" in site.css. -->
+    <div class="actions">
+      <a class="button download" href="https://github.com/Bloomy52/AudioRoll/releases/latest">Download for Mac</a>
+      <a class="button demo" href="https://bloomy52.github.io/AudioRoll-Web/">Try it in your browser</a>
+    </div>
+
+    <!-- COPY: requirements -->
+    <p class="needs">Needs macOS 15 or later, Apple silicon and FFmpeg. <a href="#download">See the setup steps</a>. iOS is coming later.</p>
+  </div>
+
+  <button class="pause" type="button" hidden>Pause</button>
+</div>
+
+<!-- ============ APP FOOTAGE ============
+     To use the real video, put it in assets/media/ and swap the placeholder div for:
+     <video class="shot" src="assets/media/app.mp4" poster="assets/media/app.jpg" width="1920" height="1080" controls playsinline preload="none"></video> -->
+<section class="footage wrap">
+  <h2>Drop in a song and watch it play</h2>
+  <p class="intro">Open an audio, video or MIDI file, or point AudioRoll at a whole folder. Scroll to zoom, drag to scrub, and loop the part you like.</p>
+  <div class="shot placeholder wide"><b>Video placeholder</b> AudioRoll playing a song, 1920 × 1080</div>
+</section>
+
+<!-- ============ FAST / DETAILED / AER ============
+     To use a real screenshot, swap each placeholder div for:
+     <img class="shot" src="assets/media/fast.png" alt="Describe the picture" width="1280" height="960" loading="lazy"> -->
+<section class="modes">
+  <div class="wrap">
+    <h2>Three ways to read the same song</h2>
+    <p class="intro">Fast is quickest. Detailed and AER take longer because they work harder on the notes. All of them can be wrong, especially in dense mixes.</p>
+    <div class="columns">
+      <article class="fast">
+        <h3>Fast</h3>
+        <div class="shot placeholder"><b>Screenshot placeholder</b> Fast, 1280 × 960</div>
+        <p>Shows how much energy the song has at each pitch. It’s closer to a picture of the sound than a list of notes.</p>
+        <p class="pick"><strong>Pick it</strong> when you want to press play and see something.</p>
+      </article>
+      <article class="detailed">
+        <h3>Detailed</h3>
+        <div class="shot placeholder"><b>Screenshot placeholder</b> Detailed, same song and moment</div>
+        <p>Estimates the notes being played, and tries to leave out overtones and noise.</p>
+        <p class="pick"><strong>Pick it</strong> when you want clean bars landing on the right keys.</p>
+      </article>
+      <article class="aer">
+        <h3>AER</h3>
+        <div class="shot placeholder"><b>Screenshot placeholder</b> AER, same song and moment</div>
+        <p>Short for acoustic event reconstruction. It follows partials through time and rebuilds the events behind them.</p>
+        <p class="pick"><strong>Pick it</strong> when you want each note and drum hit followed from start to finish.</p>
+      </article>
+    </div>
+  </div>
+</section>
+
+<!-- ============ FEATURES ============ -->
+<section class="features wrap">
+  <h2>More to do with the roll</h2>
+  <article class="feature">
+    <div>
+      <h3>Film it</h3>
+      <p>Export the roll and its audio as an MP4, MKV or MOV, up to 3840 × 2160 at 120 fps. Every frame is timed to the audio, even if rendering is slow.</p>
+    </div>
+    <div class="shot placeholder"><b>Screenshot placeholder</b> Video export settings</div>
+  </article>
+  <article class="feature">
+    <div>
+      <h3>Move the sound around you</h3>
+      <p>Drag MIDI tracks or audio channels around a 3D stage and pick a room. Listen on headphones, or save the result to WAV or video.</p>
+    </div>
+    <div class="shot placeholder"><b>Screenshot placeholder</b> Spatial audio stage</div>
+  </article>
+  <div class="pair">
+    <article>
+      <h3>Use the exact notes</h3>
+      <p>Have the MIDI? Open it directly, or attach it to the audio file. AudioRoll draws those notes and skips the guessing.</p>
+    </article>
+    <article>
+      <h3>Loop it properly</h3>
+      <p>If a WAV, AIFF or tagged file has loop points, AudioRoll shows them and follows them during playback.</p>
+    </article>
+  </div>
+</section>
+
+<!-- ============ WEB DEMO ============ -->
+<section class="try">
+  <div class="wrap">
+    <div>
+      <h2>Try it without installing anything</h2>
+      <p>The web demo runs Detailed mode on the first 30 to 60 seconds of a song, depending on how fast your device is. It works on your phone too. Your file stays on your device.</p>
+      <a class="button" href="https://bloomy52.github.io/AudioRoll-Web/">Open the web demo</a>
+    </div>
+    <div class="shot placeholder"><b>Screenshot placeholder</b> The web demo</div>
+  </div>
+</section>
+
+<!-- ============ DOWNLOAD ============ -->
+<section class="get wrap" id="download">
+  <div class="get-lead">
+    <h2>Get AudioRoll for Mac</h2>
+    <p>Free and open source. Needs macOS 15 or later on a Mac with Apple silicon.</p>
+    <a class="button main" href="https://github.com/Bloomy52/AudioRoll/releases/latest">Download for Mac</a>
+    <p class="later">An iOS app is coming later.</p>
+  </div>
+  <ol class="steps">
+    <li>
+      <h3>Install FFmpeg</h3>
+      <p>AudioRoll uses it to read audio and export video. With <a href="https://brew.sh">Homebrew</a>, run this in Terminal:</p>
+      <div class="command"><code>brew install ffmpeg</code><button type="button" class="copy" hidden>Copy</button></div>
+    </li>
+    <li>
+      <h3>Try to open AudioRoll</h3>
+      <p>Download the macOS arm64 ZIP, unzip it, and open AudioRoll.app. macOS will block it the first time, because the app isn’t notarized by Apple.</p>
+    </li>
+    <li>
+      <h3>Click “Open Anyway”</h3>
+      <p>Go to System Settings &gt; Privacy &amp; Security, scroll down, and click “Open Anyway”. After that it opens normally.</p>
+    </li>
+  </ol>
+</section>
+</main>
+
+<!-- ============ FOOTER ============ -->
+<footer class="foot">
+  <div class="wrap">
+    <p>AudioRoll is licensed under the <a href="https://github.com/Bloomy52/AudioRoll/blob/main/LICENSE">GNU GPL v3.0</a>.</p>
+    <nav aria-label="Footer">
+      <a href="support/">Support</a>
+      <a href="privacy/">Privacy</a>
+      <a href="https://github.com/Bloomy52/AudioRoll">GitHub</a>
+      <a href="https://github.com/Bloomy52/AudioRoll/releases">Releases</a>
+    </nav>
+  </div>
+</footer>
+
+</body>
+</html>
