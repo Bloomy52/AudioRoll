@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Support: AudioRoll</title>
+  <meta name="description" content="Help with installing and using AudioRoll.">
+  <meta name="theme-color" content="#101a52">
+  <link rel="icon" href="../assets/img/icon.png">
+  <link rel="stylesheet" href="../assets/site.css">
+  <script src="../assets/copy.js" defer></script>
+</head>
+<body>
+
+<header class="bar">
+  <a class="brand" href="../"><img src="../assets/img/icon.png" alt="" width="40" height="40"> AudioRoll</a>
+  <nav aria-label="Main">
+    <a href="../support/" aria-current="page">Support</a>
+    <a href="https://github.com/Bloomy52/AudioRoll">GitHub</a>
+  </nav>
+</header>
+
+<main class="page">
+  <h1>Support</h1>
+  <p>Found a bug, or stuck on something that isn’t here? <a href="https://github.com/Bloomy52/AudioRoll/issues">Open an issue on GitHub</a>. Say which version of AudioRoll and macOS you have, and what kind of file you opened. Issues are public, so leave out anything private.</p>
+
+  <h2>macOS won’t open AudioRoll</h2>
+  <p>The app isn’t notarized by Apple, so macOS blocks it the first time. Try to open it once, then go to System Settings &gt; Privacy &amp; Security, scroll down, and click “Open Anyway”.</p>
+
+  <h2>Audio won’t load, or video won’t export</h2>
+  <p>AudioRoll needs <code>ffmpeg</code> and <code>ffprobe</code>, which don’t come with it. With <a href="https://brew.sh">Homebrew</a>, one command installs both:</p>
+  <div class="command"><code>brew install ffmpeg</code><button type="button" class="copy" hidden>Copy</button></div>
+  <p>If they’re installed somewhere AudioRoll doesn’t look, set the <code>AUDIOROLL_FFMPEG</code> and <code>AUDIOROLL_FFPROBE</code> environment variables to their locations.</p>
+
+  <h2>The notes are wrong</h2>
+  <p>Notes read from audio are estimates, and dense mixes are the hardest. Try another mode first. If you have a MIDI file of the song, attach it to get the exact notes. For Detailed mode, you can also correct stretches of a song with a <a href="https://github.com/Bloomy52/AudioRoll#sidecar-files"><code>.roll</code> hints file</a>.</p>
+
+  <h2>Which Macs does it run on?</h2>
+  <p>Macs with Apple silicon, on macOS 15 or later. An iOS app is coming later. Until then, the <a href="https://bloomy52.github.io/AudioRoll-Web/">web demo</a> runs in a browser.</p>
+
+  <h2>Check that a download is genuine</h2>
+  <p>GitHub attests each download. With the <a href="https://cli.github.com">GitHub CLI</a>, run this on the ZIP:</p>
+  <div class="command"><code>gh attestation verify &lt;path-to-zip&gt; --owner Bloomy52</code><button type="button" class="copy" hidden>Copy</button></div>
+  <p>Safari may unzip downloads by itself, and the check won’t work on the unzipped app.</p>
+</main>
+
+<footer class="foot">
+  <div class="wrap">
+    <p>AudioRoll is licensed under the <a href="https://github.com/Bloomy52/AudioRoll/blob/main/LICENSE">GNU GPL v3.0</a>.</p>
+    <nav aria-label="Footer">
+      <a href="../support/" aria-current="page">Support</a>
+      <a href="../privacy/">Privacy</a>
+      <a href="https://github.com/Bloomy52/AudioRoll">GitHub</a>
+      <a href="https://github.com/Bloomy52/AudioRoll/releases">Releases</a>
+    </nav>
+  </div>
+</footer>
+
+</body>
+</html>
