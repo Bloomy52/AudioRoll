@@ -45,7 +45,7 @@
     </div>
 
     <!-- COPY: requirements -->
-    <p class="needs">Needs macOS 15 or later, Apple silicon and FFmpeg. <a href="#download">See the setup steps</a>. iOS is coming later.</p>
+    <p class="needs">Needs an Apple Silicon Mac with macOS 15 or later and FFmpeg. <a href="#download">See the setup steps</a>. iOS and iPadOS support is coming soon.</p>
   </div>
 
   <button class="pause" type="button" hidden>Pause</button>
@@ -53,16 +53,17 @@
 
 <!-- ============ APP FOOTAGE ============
      To use the real video, put it in assets/media/ and swap the placeholder div for:
-     <video class="shot" src="assets/media/app.mp4" poster="assets/media/app.jpg" width="1920" height="1080" controls playsinline preload="none"></video> -->
+     <video class="shot" src="assets/media/app.mp4" poster="assets/media/app.jpg" controls playsinline preload="none"></video> -->
 <section class="footage wrap">
   <h2>Drop in a song and watch it play</h2>
   <p class="intro">Open an audio, video or MIDI file, or point AudioRoll at a whole folder. Scroll to zoom, drag to scrub, and loop the part you like.</p>
-  <div class="shot placeholder wide"><b>Video placeholder</b> AudioRoll playing a song, 1920 × 1080</div>
+  <div class="shot placeholder"><b>Video placeholder</b> The whole AudioRoll window, playing a song</div>
 </section>
 
 <!-- ============ FAST / DETAILED / AER ============
+     Crop each one to just the roll, with the same song at the same moment.
      To use a real screenshot, swap each placeholder div for:
-     <img class="shot" src="assets/media/fast.png" alt="Describe the picture" width="1280" height="960" loading="lazy"> -->
+     <img class="shot" src="assets/media/fast.png" alt="Describe the picture" loading="lazy"> -->
 <section class="modes">
   <div class="wrap">
     <h2>Three ways to read the same song</h2>
@@ -70,19 +71,19 @@
     <div class="columns">
       <article class="fast">
         <h3>Fast</h3>
-        <div class="shot placeholder"><b>Screenshot placeholder</b> Fast, 1280 × 960</div>
+        <div class="shot placeholder"><b>Screenshot placeholder</b> The roll in Fast</div>
         <p>Shows how much energy the song has at each pitch. It’s closer to a picture of the sound than a list of notes.</p>
         <p class="pick"><strong>Pick it</strong> when you want to press play and see something.</p>
       </article>
       <article class="detailed">
         <h3>Detailed</h3>
-        <div class="shot placeholder"><b>Screenshot placeholder</b> Detailed, same song and moment</div>
+        <div class="shot placeholder"><b>Screenshot placeholder</b> The roll in Detailed</div>
         <p>Estimates the notes being played, and tries to leave out overtones and noise.</p>
         <p class="pick"><strong>Pick it</strong> when you want clean bars landing on the right keys.</p>
       </article>
       <article class="aer">
         <h3>AER</h3>
-        <div class="shot placeholder"><b>Screenshot placeholder</b> AER, same song and moment</div>
+        <div class="shot placeholder"><b>Screenshot placeholder</b> The roll in AER</div>
         <p>Short for acoustic event reconstruction. It follows partials through time and rebuilds the events behind them.</p>
         <p class="pick"><strong>Pick it</strong> when you want each note and drum hit followed from start to finish.</p>
       </article>
@@ -93,21 +94,15 @@
 <!-- ============ FEATURES ============ -->
 <section class="features wrap">
   <h2>More to do with the roll</h2>
-  <article class="feature">
-    <div>
+  <div class="pair">
+    <article>
       <h3>Film it</h3>
       <p>Export the roll and its audio as an MP4, MKV or MOV, up to 3840 × 2160 at 120 fps. Every frame is timed to the audio, even if rendering is slow.</p>
-    </div>
-    <div class="shot placeholder"><b>Screenshot placeholder</b> Video export settings</div>
-  </article>
-  <article class="feature">
-    <div>
+    </article>
+    <article>
       <h3>Move the sound around you</h3>
       <p>Drag MIDI tracks or audio channels around a 3D stage and pick a room. Listen on headphones, or save the result to WAV or video.</p>
-    </div>
-    <div class="shot placeholder"><b>Screenshot placeholder</b> Spatial audio stage</div>
-  </article>
-  <div class="pair">
+    </article>
     <article>
       <h3>Use the exact notes</h3>
       <p>Have the MIDI? Open it directly, or attach it to the audio file. AudioRoll draws those notes and skips the guessing.</p>
