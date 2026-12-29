@@ -1,49 +1,20 @@
 // The falling piano roll behind the hero.
 (() => {
-  // Theme.accent, cyan, violet, coral, mint. Marigold is left out: it belongs to the main button.
-  const PINK = "#ff4fa3", CYAN = "#4fe3ff", VIOLET = "#7c5cff", CORAL = "#ff8a75", MINT = "#7ee8b0";
-  const BPM = 92;
+  // One color per part. The first five are Theme.accent, cyan, violet, coral and mint.
+  // Marigold is left out: it belongs to the main button.
+  const COLORS = {
+    pink: "#ff4fa3", cyan: "#4fe3ff", violet: "#7c5cff", coral: "#ff8a75", mint: "#7ee8b0",
+    blue: "#3d8bff", magenta: "#d45cff", lime: "#b9f25c", teal: "#12998c", red: "#ff4d5e",
+  };
   const LOOK_AHEAD = 1.5;    // seconds a note takes to fall to the keyboard (the app resets to 1)
-  const STILL_AT = 3.35;     // the moment shown when motion is reduced
 
-  // ---- The tune: eight bars, counted in eighth notes. Keys are MIDI numbers (60 is C4). ----
-  const EIGHTHS = 64;
-  const TRANSPOSE = -4;      // written in C, played in A flat so the black keys get a turn
-  const melody = [   // [start, key, length]
-    [0, 84, 3], [3, 83, 1], [4, 79, 4], [8, 79, 2], [10, 81, 1], [11, 83, 3], [14, 86, 2],
-    [16, 88, 4], [20, 86, 2], [22, 83, 2], [24, 84, 6], [30, 81, 1], [31, 83, 1],
-    [32, 84, 3], [35, 86, 1], [36, 89, 4], [40, 88, 3], [43, 86, 1], [44, 83, 4],
-    [48, 81, 2], [50, 84, 2], [52, 88, 3], [55, 89, 1], [56, 86, 3], [59, 83, 1], [60, 79, 4],
-  ];
-  const bars = [
-    { bass: [41, 48], held: [69, 72], run: [53, 57, 60, 64, 67, 64, 60, 57] },
-    { bass: [43, 50], held: [71, 74], run: [55, 59, 62, 67, 71, 67, 62, 59] },
-    { bass: [40, 47], held: [71, 76], run: [52, 55, 59, 64, 67, 64, 59, 55] },
-    { bass: [45, 52], held: [72, 76], run: [57, 60, 64, 67, 72, 67, 64, 60] },
-    { bass: [38, 45], held: [69, 74], run: [50, 53, 57, 60, 65, 60, 57, 53] },
-    { bass: [40, 47], held: [71, 76], run: [52, 55, 59, 64, 67, 64, 59, 55] },
-    { bass: [41, 48], held: [72, 77], run: [53, 57, 60, 65, 69, 65, 60, 57] },
-    { bass: [43, 50], held: [71, 74], run: [55, 59, 62, 67, 71, 67, 62, 59] },
-  ];
-  // Quick high answers while the melody holds a note: [start, keys], in sixteenths.
-  const answers = [
-    [5, [91, 88, 86, 84, 88, 91]], [12, [90, 91, 93, 95]], [18, [95, 93, 91, 86]], [25.5, [88, 91, 93, 95, 93, 91, 88]],
-    [37, [93, 91, 86, 84, 81, 86]], [45, [88, 91, 95, 93, 91, 88]], [53, [91, 93, 95, 93]], [61, [83, 86, 91, 95, 93, 91]],
-  ];
-  const song = melody.map(([at, key, len]) => ({ at, key, len, color: PINK }));
-  answers.forEach(([at, keys]) => keys.forEach((key, i) => song.push({ at: at + i / 2, key, len: 0.5, color: MINT })));
-  bars.forEach((bar, b) => {
-    const start = b * 8;
-    bar.run.forEach((key, i) => {
-      song.push({ at: start + i, key, len: i % 2 ? 0.5 : 1, color: CYAN });
-      if (i % 2) song.push({ at: start + i + 0.5, key: bar.run[(i + 3) % 8] + 12, len: 0.5, color: CYAN });
-    });
-    bar.held.forEach(key => song.push({ at: start + 2, key, len: 5, color: VIOLET }));
-    // Off-beat chords in the middle of the keyboard.
-    for (const at of [1, 4.5, 7]) bar.run.slice(1, 4).forEach(key => song.push({ at: start + at, key, len: 0.75, color: CORAL }));
-    bar.bass.forEach((key, i) => song.push({ at: start + i * 4, key, len: 3, color: VIOLET, bass: true }));
-    bar.bass.forEach((key, i) => song.push({ at: start + i * 4 + 3, key: key + 12, len: 0.75, color: VIOLET, bass: true }));
-  });
+  // The notes themselves are in song.js.
+  const sixteenth = 60 / SONG.bpm / 4;   // in seconds
+  const songLength = SONG.sixteenths * sixteenth;
+  const song = SONG.parts.flatMap(part => part.notes.trim().split(/\s+/).map(text => {
+    const [at, key, len] = text.split(":").map(Number);
+    return { at, key, len, color: COLORS[part.color], phone: part.phone };
+  }));
 
   // ---- Layout ----
   const canvas = document.querySelector(".roll");
@@ -51,12 +22,7 @@
   const button = document.querySelector(".pause");
   const ctx = canvas.getContext("2d");
   const isBlack = key => [1, 3, 6, 8, 10].includes(key % 12);
-  const second = 60 / BPM / 2;   // one eighth note, in seconds
-  const songLength = EIGHTHS * second;
   let width, height, keysTop, whiteWidth, keys, notes;
-
-  // Whole octaves, more of them on wider screens.
-  const rangeFor = w => w < 640 ? [60, 83] : w < 1000 ? [48, 95] : w < 1800 ? [36, 95] : [24, 107];
 
   function layout() {
     const ratio = Math.min(devicePixelRatio || 1, 2);
@@ -67,8 +33,21 @@
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
     keysTop = height - parseFloat(getComputedStyle(stage).paddingBottom);
 
-    const [low, high] = rangeFor(width);
-    whiteWidth = width / ((high - low + 1) / 12 * 7);
+    // Same-key notes that would overlap are dropped.
+    notes = [];
+    for (const note of song) {
+      if (width < 640 && !note.phone) continue;
+      const clash = notes.some(n => n.key === note.key && n.at < note.at + note.len && note.at < n.at + n.len);
+      if (!clash) notes.push(note);
+    }
+
+    // Only the keys these notes use, from white key to white key, stretched across the full width.
+    let low = Math.min(...notes.map(n => n.key)), high = Math.max(...notes.map(n => n.key));
+    if (isBlack(low)) low--;
+    if (isBlack(high)) high++;
+    let whiteCount = 0;
+    for (let key = low; key <= high; key++) if (!isBlack(key)) whiteCount++;
+    whiteWidth = width / whiteCount;
     keys = new Map();
     let whites = 0;
     for (let key = low; key <= high; key++) {
@@ -76,17 +55,6 @@
       const w = black ? whiteWidth * 0.6 : whiteWidth;
       keys.set(key, { black, w, x: black ? whites * whiteWidth - w / 2 : whites * whiteWidth });
       if (!black) whites++;
-    }
-
-    // On narrow keyboards, move notes by octaves until they fit, and drop any that would overlap.
-    notes = [];
-    for (const note of song) {
-      if (note.bass && width < 640) continue;
-      let key = note.key + TRANSPOSE;
-      while (key < low) key += 12;
-      while (key > high) key -= 12;
-      const clash = notes.some(n => n.key === key && n.at < note.at + note.len && note.at < n.at + n.len);
-      if (!clash) notes.push({ ...note, key });
     }
   }
 
@@ -113,9 +81,9 @@
     ctx.clip();
     for (const note of notes) {
       const k = keys.get(note.key);
-      const length = note.len * second;
+      const length = note.len * sixteenth;
       const h = length * speed - 4;
-      for (const start of [note.at * second - songLength, note.at * second, note.at * second + songLength]) {
+      for (const start of [note.at * sixteenth - songLength, note.at * sixteenth, note.at * sixteenth + songLength]) {
         const bottom = keysTop - (start - time) * speed;
         const since = time - start - length;   // seconds since the key was let go
         if (since >= 0 && since < 0.3) light(note, 0.45 * (1 - since / 0.3), Math.max(0, 1 - since / 0.12));
@@ -217,7 +185,7 @@
 
   // ---- Playback: stops when paused, off screen, or when the visitor prefers reduced motion ----
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
-  let time = STILL_AT, last = 0, frame = 0, paused = false, onScreen = true;
+  let time = SONG.stillAt, last = 0, frame = 0, paused = false, onScreen = true;
 
   function tick(now) {
     if (last) time = (time + Math.min((now - last) / 1000, 0.1)) % songLength;
@@ -231,7 +199,7 @@
     button.hidden = reduced.matches;
     button.textContent = paused ? "Play" : "Pause";
     button.setAttribute("aria-label", (paused ? "Play" : "Pause") + " the piano roll animation");
-    if (reduced.matches) draw(time = STILL_AT);
+    if (reduced.matches) draw(time = SONG.stillAt);
     else if (paused || !onScreen) draw(time);
     else frame = requestAnimationFrame(tick);
   }
