@@ -53,18 +53,16 @@
 </div>
 
 <!-- ============ APP FOOTAGE ============
-     To use the real video, put it in assets/media/ and swap the placeholder div for:
-     <video class="shot" src="assets/media/app.mp4" poster="assets/media/app.jpg" controls playsinline preload="none"></video> -->
+     A silent clip of the roll. To replace it, keep the names app.mp4 and app.jpg in assets/media/. -->
 <section class="footage wrap">
   <h2>Drop in a song and watch it play</h2>
   <p class="intro">Open an audio, video or MIDI file, or point AudioRoll at a whole folder. Scroll to zoom, drag to scrub, and loop the part you like.</p>
-  <div class="shot placeholder"><b>Video placeholder</b> The whole AudioRoll window, playing a song</div>
+  <video class="shot" src="assets/media/app.mp4" poster="assets/media/app.jpg" width="1280" height="676" aria-label="A silent 20-second clip of colored notes falling onto a piano keyboard in AudioRoll" controls muted playsinline preload="none"></video>
 </section>
 
 <!-- ============ FAST / DETAILED / AER ============
-     Crop each one to just the roll, with the same song at the same moment.
-     To use a real screenshot, swap each placeholder div for:
-     <img class="shot" src="assets/media/fast.png" alt="Describe the picture" loading="lazy"> -->
+     Each picture is just the roll, with the same song at the same moment.
+     To replace one, keep its name in assets/media/ and update width and height if the size changes. -->
 <section class="modes">
   <div class="wrap">
     <h2>Three ways to read the same song</h2>
@@ -72,19 +70,19 @@
     <div class="columns">
       <article class="fast">
         <h3>Fast</h3>
-        <div class="shot placeholder"><b>Screenshot placeholder</b> The roll in Fast</div>
+        <img class="shot" src="assets/media/fast.png" width="1183" height="676" alt="The roll in Fast mode: colored blocks cover most of the keyboard, showing energy at nearly every pitch." loading="lazy">
         <p>Shows how much energy the song has at each pitch. It’s closer to a picture of the sound than a list of notes.</p>
         <p class="pick"><strong>Pick it</strong> when you want to press play and see something.</p>
       </article>
       <article class="detailed">
         <h3>Detailed</h3>
-        <div class="shot placeholder"><b>Screenshot placeholder</b> The roll in Detailed</div>
+        <img class="shot" src="assets/media/detailed.png" width="1183" height="676" alt="The roll in Detailed mode at the same moment: a few separate bars above the keys, with dark space between them." loading="lazy">
         <p>Estimates the notes being played, and tries to leave out overtones and noise.</p>
         <p class="pick"><strong>Pick it</strong> when you want clean bars landing on the right keys.</p>
       </article>
       <article class="aer">
         <h3>AER</h3>
-        <div class="shot placeholder"><b>Screenshot placeholder</b> The roll in AER</div>
+        <img class="shot" src="assets/media/aer.png" width="1183" height="676" alt="The roll in AER mode at the same moment: solid bars, with quick slides stepping up the keys." loading="lazy">
         <p>Short for acoustic event reconstruction. It follows partials through time and rebuilds the events behind them.</p>
         <p class="pick"><strong>Pick it</strong> when you want each note and drum hit followed from start to finish.</p>
       </article>
