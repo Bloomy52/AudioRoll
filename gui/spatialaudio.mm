@@ -5,6 +5,7 @@
 #import <AVFAudio/AVFAudio.h>
 #import <AVFoundation/AVFoundation.h>
 #import <Availability.h>
+#import <CoreAudio/CoreAudio.h>
 #import <CoreMedia/CoreMedia.h>
 
 #include <algorithm>
@@ -14,6 +15,7 @@
 #include <cstring>
 #include <deque>
 #include <mutex>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -387,6 +389,17 @@ NSMutableArray<AVAudioSourceNode*>* buildSpatialGraph(AVAudioEngine* engine,
     return nodes;
 }
 
+constexpr AudioObjectPropertyAddress defaultOutputAddress{
+    kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+constexpr AudioObjectPropertyAddress deviceRunningAddress{
+    kAudioDevicePropertyDeviceIsRunning, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+
+std::optional<UInt32> audioProperty(AudioObjectID object, const AudioObjectPropertyAddress& address) {
+    UInt32 value = 0, size = sizeof(value);
+    if (AudioObjectGetPropertyData(object, &address, 0, nullptr, &size, &value) != noErr) return std::nullopt;
+    return value;
+}
+
 struct LiveSession {
     AVAudioEngine* engine = nil;
     AVAudioEnvironmentNode* environment = nil;
@@ -399,6 +412,14 @@ struct LiveSession {
     AVSampleBufferAudioRenderer* audioRenderer = nil;
     dispatch_queue_t feederQueue = nullptr;
     id flushObserver = nil;
+
+    // The device being played on, and whether it stopped under a running clock. Feeder queue only.
+    AudioObjectID outputDevice = kAudioObjectUnknown;
+    // Core Audio's IO thread waits for a listener to return, and stopping a device waits for that thread. Listeners
+    // must therefore never wait for the feeder queue: they have a queue of their own and only pass the news on.
+    dispatch_queue_t listenerQueue = nullptr;
+    AudioObjectPropertyListenerBlock outputChanged = nil, runningChanged = nil;
+    CMTime stalledAt = kCMTimeInvalid;
 
     std::shared_ptr<SharedPlaybackState> state;
     std::mutex renderMutex;
@@ -429,7 +450,7 @@ struct LiveSession {
             [audioRenderer stopRequestingMediaData];
         }
         if (feederQueue) {
-            dispatch_sync(feederQueue, ^{});
+            dispatch_sync(feederQueue, ^{ unwatchOutput(); });
         }
         if (audioRenderer) {
             [audioRenderer flush];
@@ -572,6 +593,7 @@ struct LiveSession {
         basePtsSample.store(sample, std::memory_order_relaxed);
         nextPtsSample = sample;
         endQueued.store(false, std::memory_order_release);
+        stalledAt = kCMTimeInvalid;
     }
 
     // Picks up again from what was last heard, no later than `heardUntil`, after the output lost its queue. The clock
@@ -603,6 +625,68 @@ struct LiveSession {
 
         std::lock_guard lock(transportMutex);
         [synchronizer setRate:playing ? 1.0f : 0.0f time:CMTimeMake(sample, static_cast<int32_t>(state->rate))];
+    }
+
+    // AirPods taking over from another device stop for about half a second just after they start. The renderer is not
+    // flushed for it and its clock runs on, but its queue is late from then on and never recovers by itself.
+    // Pausing and flushing stop the device too, only not under a running clock. Feeder queue only.
+    void checkRunning(const std::shared_ptr<LiveSession>& self) {
+        const auto running = audioProperty(outputDevice, deviceRunningAddress);
+        if (!running) return;
+        if (*running == 0) {
+            if (CMTimebaseGetRate(synchronizer.timebase) > 0 && !CMTIME_IS_VALID(stalledAt)) {
+                stalledAt = [synchronizer currentTime];
+            }
+        } else if (CMTIME_IS_VALID(stalledAt)) {
+            NSLog(@"AudioRoll SpatialAudio output stopped for %.3f s; resynchronising",
+                  CMTimeGetSeconds(CMTimeSubtract([synchronizer currentTime], stalledAt)));
+            resynchronise(self, stalledAt);
+        }
+    }
+
+    // Feeder queue only.
+    void watchDefaultDevice() {
+        if (outputDevice != kAudioObjectUnknown) {
+            AudioObjectRemovePropertyListenerBlock(outputDevice, &deviceRunningAddress, listenerQueue, runningChanged);
+        }
+        stalledAt = kCMTimeInvalid;
+        outputDevice = audioProperty(kAudioObjectSystemObject, defaultOutputAddress).value_or(kAudioObjectUnknown);
+        if (outputDevice != kAudioObjectUnknown) {
+            AudioObjectAddPropertyListenerBlock(outputDevice, &deviceRunningAddress, listenerQueue, runningChanged);
+        }
+    }
+
+    void watchOutput(const std::shared_ptr<LiveSession>& self) {
+        std::weak_ptr<LiveSession> weakSelf = self;
+        dispatch_queue_t feeder = feederQueue;
+        listenerQueue = dispatch_queue_create("dev.audioroll.spatial.output", DISPATCH_QUEUE_SERIAL);
+        runningChanged = ^(UInt32, const AudioObjectPropertyAddress*) {
+            dispatch_async(feeder, ^{
+                auto locked = weakSelf.lock();
+                if (locked && locked->alive.load(std::memory_order_acquire)) locked->checkRunning(locked);
+            });
+        };
+        outputChanged = ^(UInt32, const AudioObjectPropertyAddress*) {
+            dispatch_async(feeder, ^{
+                auto locked = weakSelf.lock();
+                if (locked && locked->alive.load(std::memory_order_acquire)) locked->watchDefaultDevice();
+            });
+        };
+        AudioObjectAddPropertyListenerBlock(kAudioObjectSystemObject, &defaultOutputAddress, listenerQueue,
+                                            outputChanged);
+        dispatch_sync(feederQueue, ^{ watchDefaultDevice(); });
+    }
+
+    // Feeder queue only.
+    void unwatchOutput() {
+        if (!outputChanged) return;
+        AudioObjectRemovePropertyListenerBlock(kAudioObjectSystemObject, &defaultOutputAddress, listenerQueue,
+                                               outputChanged);
+        if (outputDevice != kAudioObjectUnknown) {
+            AudioObjectRemovePropertyListenerBlock(outputDevice, &deviceRunningAddress, listenerQueue, runningChanged);
+        }
+        outputDevice = kAudioObjectUnknown;
+        outputChanged = runningChanged = nil;
     }
 };
 
@@ -761,6 +845,8 @@ bool SpatialAudioEngine::prepare(const std::shared_ptr<const LoadedSound>& sound
                             locked->resynchronise(locked, heardUntil);
                         });
                     }];
+
+        session->watchOutput(session);
 
         impl_->session = std::move(session);
         impl_->sources = std::move(sources);

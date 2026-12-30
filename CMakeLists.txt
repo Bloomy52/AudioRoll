@@ -81,7 +81,8 @@ target_link_libraries(audioroll-gui-backend PUBLIC audioroll-core Qt6::Core Qt6:
 if(APPLE)
     target_sources(audioroll-gui-backend PRIVATE gui/spatialaudio.mm)
     set_source_files_properties(gui/spatialaudio.mm PROPERTIES COMPILE_OPTIONS -fobjc-arc)
-    target_link_libraries(audioroll-gui-backend PUBLIC "-framework AVFoundation" "-framework CoreMedia" "-framework AudioToolbox")
+    target_link_libraries(audioroll-gui-backend PUBLIC "-framework AVFoundation" "-framework CoreMedia" "-framework AudioToolbox"
+        "-framework CoreAudio")
 endif()
 
 set_source_files_properties(gui/qml/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
