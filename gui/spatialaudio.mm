@@ -408,8 +408,15 @@ struct LiveSession {
     std::atomic<std::int64_t> basePtsSample{0};
     std::int64_t nextPtsSample = 0;
 
-    ~LiveSession() {
-        alive.store(false, std::memory_order_release);
+    // Guards `playing` together with the synchronizer's rate. Never held while waiting for the feeder queue.
+    std::mutex transportMutex;
+    bool playing = false;
+
+    ~LiveSession() { shutdown(); }
+
+    // Must not run on the feeder queue, which it waits for.
+    void shutdown() {
+        if (!alive.exchange(false, std::memory_order_acq_rel)) return;
         if (flushObserver) {
             [[NSNotificationCenter defaultCenter] removeObserver:flushObserver];
             flushObserver = nil;
@@ -547,6 +554,56 @@ struct LiveSession {
         if (audioRenderer) [audioRenderer stopRequestingMediaData];
         if (feederQueue) dispatch_sync(feederQueue, ^{});
     }
+
+    void setPlaying(bool play) {
+        std::lock_guard lock(transportMutex);
+        playing = play;
+        [synchronizer setRate:play ? 1.0f : 0.0f time:kCMTimeInvalid];
+    }
+
+    // Drops everything queued and continues the source at `frame`, at `sample` on the timeline. Feeder queue only.
+    void requeueFrom(std::uint64_t frame, std::int64_t sample) {
+        [audioRenderer flush];
+        {
+            std::lock_guard renderLock(renderMutex);
+            [engine reset];
+        }
+        state->resetCursor(frame);
+        basePtsSample.store(sample, std::memory_order_relaxed);
+        nextPtsSample = sample;
+        endQueued.store(false, std::memory_order_release);
+    }
+
+    // Picks up again from what was last heard, no later than `heardUntil`, after the output lost its queue. The clock
+    // is held until the queue is filled: refilled against a running clock, every buffer is late, and the renderer
+    // keeps discarding and flushing without ever catching up. Feeder queue only.
+    void resynchronise(const std::shared_ptr<LiveSession>& self, CMTime heardUntil) {
+        CMTime at = [synchronizer currentTime];
+        // A time from before a seek lies on the old timeline, later than now on this one.
+        if (CMTIME_IS_NUMERIC(heardUntil) && (!CMTIME_IS_NUMERIC(at) || CMTimeCompare(heardUntil, at) < 0)) {
+            at = heardUntil;
+        }
+        const double seconds = CMTIME_IS_NUMERIC(at) ? std::max(0.0, CMTimeGetSeconds(at)) : 0.0;
+        const auto sample = static_cast<std::int64_t>(std::llround(seconds * state->rate));
+        {
+            std::lock_guard lock(transportMutex);
+            [synchronizer setRate:0.0f time:kCMTimeInvalid];
+        }
+        const double heard = double(sample - basePtsSample.load(std::memory_order_relaxed));
+        requeueFrom(static_cast<std::uint64_t>(std::llround(state->audibleFrameAtHeard(heard))), sample);
+
+        bool resume = false;
+        {
+            std::lock_guard lock(transportMutex);
+            resume = playing;
+        }
+        // Everything may have been queued already, with the feeder done.
+        if (resume) startFeeder(self);
+        feedWhileReady();
+
+        std::lock_guard lock(transportMutex);
+        [synchronizer setRate:playing ? 1.0f : 0.0f time:CMTimeMake(sample, static_cast<int32_t>(state->rate))];
+    }
 };
 
 } // namespace
@@ -561,6 +618,8 @@ struct SpatialAudioEngine::Impl {
     bool running = false;
 
     void teardown() {
+        // Here rather than on the last release, which can happen on the feeder queue.
+        if (session) session->shutdown();
         session.reset();
         sources.clear();
         running = false;
@@ -686,36 +745,20 @@ bool SpatialAudioEngine::prepare(const std::shared_ptr<const LoadedSound>& sound
         session->feederQueue = dispatch_queue_create("dev.audioroll.spatial.feeder", DISPATCH_QUEUE_SERIAL);
         session->state = state;
 
+        // The queue is flushed when the output moves to another device, such as AirPods connecting.
         std::weak_ptr<LiveSession> weakSession = session;
+        dispatch_queue_t feederQueue = session->feederQueue;
         session->flushObserver = [[NSNotificationCenter defaultCenter]
             addObserverForName:AVSampleBufferAudioRendererWasFlushedAutomaticallyNotification
                         object:renderer
                          queue:nil
-                    usingBlock:^(NSNotification*) {
-                        auto locked = weakSession.lock();
-                        if (!locked || !locked->alive.load(std::memory_order_acquire)) return;
-                        dispatch_async(locked->feederQueue, ^{
-                            if (!locked->alive.load(std::memory_order_acquire)) return;
-                            const CMTime now = [locked->synchronizer currentTime];
-                            const double nowSec = CMTIME_IS_VALID(now) ? std::max(0.0, CMTimeGetSeconds(now)) : 0.0;
-                            const std::int64_t nowSamples =
-                                static_cast<std::int64_t>(std::llround(nowSec * locked->state->rate));
-                            const std::int64_t base = locked->basePtsSample.load(std::memory_order_relaxed);
-                            const double heard = std::max(0.0, double(nowSamples - base));
-                            const auto frame = static_cast<std::uint64_t>(
-                                std::llround(locked->state->audibleFrameAtHeard(heard)));
-                            [locked->audioRenderer flush];
-                            {
-                                std::lock_guard renderLock(locked->renderMutex);
-                                [locked->engine reset];
-                            }
-                            locked->state->resetCursor(frame);
-                            locked->basePtsSample.store(nowSamples, std::memory_order_relaxed);
-                            locked->nextPtsSample = nowSamples;
-                            locked->endQueued.store(false, std::memory_order_release);
-                            if (locked->feeding.load(std::memory_order_acquire)) {
-                                locked->feedWhileReady();
-                            }
+                    usingBlock:^(NSNotification* note) {
+                        NSValue* flushTime = note.userInfo[AVSampleBufferAudioRendererFlushTimeKey];
+                        const CMTime heardUntil = flushTime ? flushTime.CMTimeValue : kCMTimeInvalid;
+                        dispatch_async(feederQueue, ^{
+                            auto locked = weakSession.lock();
+                            if (!locked || !locked->alive.load(std::memory_order_acquire)) return;
+                            locked->resynchronise(locked, heardUntil);
                         });
                     }];
 
@@ -735,7 +778,7 @@ bool SpatialAudioEngine::start() {
             return false;
         }
         impl_->session->startFeeder(impl_->session);
-        [impl_->session->synchronizer setRate:1.0f time:kCMTimeInvalid];
+        impl_->session->setPlaying(true);
         impl_->running = true;
     }
     return true;
@@ -744,7 +787,7 @@ bool SpatialAudioEngine::start() {
 void SpatialAudioEngine::pause() {
     if (!impl_->session || !impl_->session->synchronizer) return;
     @autoreleasepool {
-        [impl_->session->synchronizer setRate:0.0f time:kCMTimeInvalid];
+        impl_->session->setPlaying(false);
         impl_->running = false;
     }
 }
@@ -758,17 +801,17 @@ void SpatialAudioEngine::seek(std::uint64_t frame) {
     if (!impl_->session) return;
     @autoreleasepool {
         auto& s = *impl_->session;
-        [s.synchronizer setRate:0.0f time:kCMTimeZero];
+        s.setPlaying(false);
         s.stopFeederAndWait();
-        [s.audioRenderer flush];
-        {
-            std::lock_guard renderLock(s.renderMutex);
-            [s.engine reset];
-        }
-        s.basePtsSample.store(0, std::memory_order_relaxed);
-        s.nextPtsSample = 0;
-        s.endQueued.store(false, std::memory_order_release);
-        s.state->resetCursor(frame);
+        // On the feeder queue, so that it cannot interleave with a resynchronisation.
+        LiveSession* session = &s;
+        dispatch_sync(s.feederQueue, ^{
+            {
+                std::lock_guard lock(session->transportMutex);
+                [session->synchronizer setRate:0.0f time:kCMTimeZero];
+            }
+            session->requeueFrom(frame, 0);
+        });
         impl_->running = false;
     }
 }
