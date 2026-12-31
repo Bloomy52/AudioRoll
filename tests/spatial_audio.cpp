@@ -326,9 +326,12 @@ int main(int argc, char** argv) {
         liveEngine.setRepeat(true);
         liveEngine.setVolume(0.0);
         ok &= check(liveEngine.start(), "live engine starts AVSampleBufferAudioRenderer feeder");
-        QEventLoop waitLoop;
-        QTimer::singleShot(300, &waitLoop, &QEventLoop::quit);
-        waitLoop.exec();
+        // Bluetooth output can take over half a second to start.
+        for (int i = 0; i < 30 && liveEngine.audibleFrame() <= 4410.0; ++i) {
+            QEventLoop waitLoop;
+            QTimer::singleShot(100, &waitLoop, &QEventLoop::quit);
+            waitLoop.exec();
+        }
         ok &= check(liveEngine.audibleFrame() > 4410.0,
                     "live engine renders 5.1 surround buffers into AVSampleBufferAudioRenderer");
         liveEngine.pause();
